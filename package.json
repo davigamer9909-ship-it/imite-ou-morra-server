@@ -1,0 +1,15 @@
+{
+	"name": "jogo-imitar-animais-server",
+	"version": "1.0.0",
+	"description": "Servidor multiplayer do jogo de imitar animais",
+	"main": "server.js",
+	"scripts": {
+		"start": "node server.js"
+	},
+	"dependencies": {
+		"ws": "^8.18.3"
+	},
+	"engines": {
+		"node": ">=18"
+	}
+}
