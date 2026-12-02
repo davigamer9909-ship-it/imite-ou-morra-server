@@ -98,7 +98,7 @@ const server = http.createServer((req, res) => {
             max_players: MAX_PLAYERS,
             max_attempts: MAX_ATTEMPTS,
             min_perfection: MIN_PERFECTION,
-            approval_rule: "percentage > 50",
+            approval_rule: "percentage >= 50",
             animals: ANIMALS
         }));
         return;
@@ -743,15 +743,6 @@ function calcularSuspeita(percentage) {
     return 15;
 }
 
-/*
- * Aceita pontuação enviada como:
- *
- * 74     = 74%
- * 74.0   = 74%
- * 0.74   = 74%
- *
- * O resultado final fica sempre entre 0 e 100.
- */
 function normalizarPorcentagem(valor) {
     if (typeof valor !== "number" || !Number.isFinite(valor)) {
         return null;
@@ -765,12 +756,15 @@ function normalizarPorcentagem(valor) {
 }
 
 function updateImitation(room, player, percentageRecebida) {
-    const reject = message => send(player.socket, {
-        type: "imitation_rejected",
-        message,
-        attempts_left: player.attemptsLeft,
-        attempts_used: player.attemptsUsed
-    });
+    const reject = message => {
+        send(player.socket, {
+            type: "imitation_rejected",
+            message,
+            attempts_left: player.attemptsLeft,
+            attempts_used: player.attemptsUsed,
+            round: room.round
+        });
+    };
 
     if (
         room.status !== "playing" ||
@@ -808,8 +802,10 @@ function updateImitation(room, player, percentageRecebida) {
         return;
     }
 
+    // Uma tentativa válida é contabilizada apenas aqui.
     player.lastImitationAt = now;
     player.attemptsUsed++;
+
     player.attemptsLeft = Math.max(
         0,
         MAX_ATTEMPTS - player.attemptsUsed
@@ -817,9 +813,9 @@ function updateImitation(room, player, percentageRecebida) {
 
     player.imitation = percentage;
 
-    // 50% exatos não aprovam.
-    // 51% ou mais aprovam.
+    // 50% ou mais aprovam.
     const passou = percentage >= MIN_PERFECTION;
+
     const eliminado = !passou && player.attemptsLeft <= 0;
 
     if (passou) {
@@ -851,6 +847,7 @@ function updateImitation(room, player, percentageRecebida) {
         `[IMITAÇÃO] ${player.name}: ${percentage}% | passou=${passou} | tentativas=${player.attemptsUsed}/${MAX_ATTEMPTS}`
     );
 
+    // Resultado individual da tentativa.
     send(player.socket, {
         type: "imitation_attempt_result",
         id: player.id,
@@ -864,6 +861,7 @@ function updateImitation(room, player, percentageRecebida) {
         round: room.round
     });
 
+    // Atualiza os outros jogadores.
     broadcast(room, {
         type: "imitation_updated",
         id: player.id,
@@ -963,8 +961,6 @@ function setFarmerDirection(farmer, dx, dy) {
     farmer.directionX = dx / length;
     farmer.directionY = dy / length;
 
-    // O modelo do fazendeiro olha para -Z.
-    // O eixo Y do servidor corresponde ao Z do Godot.
     farmer.rotationY = Math.atan2(
         -farmer.directionX,
         -farmer.directionY
@@ -999,8 +995,6 @@ function getValidFarmerTarget(room) {
 function chooseFarmerTarget(room) {
     const farmer = room.farmer;
 
-    // Mantém o alvo atual enquanto ele continuar válido.
-    // Isso evita o fazendeiro trocar de direção repetidamente.
     const currentTarget = getValidFarmerTarget(room);
 
     if (currentTarget) {
@@ -1109,8 +1103,6 @@ function updateFarmer(room, delta) {
     const farmer = room.farmer;
     const target = chooseFarmerTarget(room);
 
-    // O chão é plano neste mapa.
-    // Mantemos a altura fixa para não criar oscilação vertical.
     farmer.height = FARMER_GROUND_HEIGHT;
     farmer.verticalVelocity = 0;
 
@@ -1742,7 +1734,8 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Porta:", PORT);
     console.log("Jogadores:", MIN_PLAYERS, "até", MAX_PLAYERS);
     console.log("Tentativas:", MAX_ATTEMPTS);
-    console.log("Perfeição mínima: acima de", MIN_PERFECTION + "%");
+    console.log("Perfeição mínima: 50% ou mais");
+    console.log("Regra de aprovação: percentage >=", MIN_PERFECTION);
     console.log("Animais:", ANIMALS.join(", "));
     console.log("Perseguição estável ativada");
     console.log("Altura do fazendeiro fixa ativada");
