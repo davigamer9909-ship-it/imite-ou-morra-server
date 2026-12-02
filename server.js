@@ -104,6 +104,7 @@ const server = http.createServer((req, res) => {
             round_advances_when_all_audio_finished: true,
             bread_auto_pickup: true,
             bread_pickup_distance: BREAD_PICKUP_DISTANCE,
+            bread_individual_pickup: true,
             rematch_enabled: true,
             lobby_chat_enabled: true,
             animals: ANIMALS
@@ -252,7 +253,7 @@ function getPublicFarmer(room) {
 
 
 // ==========================================
-// PÃO
+// PÃO INDIVIDUAL
 // ==========================================
 
 function sortearEsconderijoPao() {
@@ -263,12 +264,36 @@ function sortearEsconderijoPao() {
         y: spot.y,
         hideout: spot.id,
         hideout_name: spot.name,
-        taken: false
+
+        // Cada jogador coleta individualmente.
+        takenBy: []
     };
 }
 
 function getPublicBread(room) {
-    return { ...room.bread };
+    if (!room.bread) {
+        return null;
+    }
+
+    return {
+        x: room.bread.x,
+        y: room.bread.y,
+        hideout: room.bread.hideout,
+        hideout_name: room.bread.hideout_name,
+
+        // Envia uma cópia para não expor o array interno.
+        takenBy: Array.isArray(room.bread.takenBy)
+            ? [...room.bread.takenBy]
+            : []
+    };
+}
+
+function playerAlreadyTookBread(room, player) {
+    if (!room.bread || !Array.isArray(room.bread.takenBy)) {
+        return false;
+    }
+
+    return room.bread.takenBy.includes(player.id);
 }
 
 function sortearNovoPao(room) {
@@ -375,7 +400,7 @@ function createRoomData(code) {
             y: 0,
             hideout: "",
             hideout_name: "",
-            taken: false
+            takenBy: []
         }
     };
 }
@@ -778,7 +803,6 @@ function verificarFimDaPartida(room) {
         return;
     }
 
-    // Guardar os vencedores antes de limpar os estados.
     const winners = Array.from(room.players.values())
         .filter(player => player.won)
         .map(player => ({
@@ -792,7 +816,6 @@ function verificarFimDaPartida(room) {
         `[PARTIDA] Sala ${room.code}: partida finalizada.`
     );
 
-    // Avisar os clientes antes de preparar a próxima partida.
     broadcast(room, {
         type: todosForamCapturados
             ? "all_players_caught"
@@ -807,10 +830,8 @@ function verificarFimDaPartida(room) {
         can_restart: true
     });
 
-    // A sala volta ao lobby sem remover os jogadores.
     room.status = "waiting";
 
-    // Reiniciar o fazendeiro.
     Object.assign(room.farmer, {
         x: FARMER_SPAWN.x,
         y: FARMER_SPAWN.y,
@@ -826,19 +847,17 @@ function verificarFimDaPartida(room) {
         directionY: -1
     });
 
-    // Limpar o pão da partida anterior.
     room.bread = {
         x: 0,
         y: 0,
         hideout: "",
         hideout_name: "",
-        taken: false
+        takenBy: []
     };
 
     room.currentAnimal = "";
     room.round = 0;
 
-    // Restaurar os jogadores para o estado de lobby.
     for (const player of room.players.values()) {
         player.dead = false;
         player.won = false;
@@ -873,7 +892,6 @@ function verificarFimDaPartida(room) {
     room.lastPositionBroadcastAt = 0;
     room.lastStateBroadcastAt = 0;
 
-    // Informa a todos que a sala está novamente esperando.
     sendRoomState(room);
 
     console.log(
@@ -1495,10 +1513,10 @@ function updatePlayerPosition(
 
     player.lastMoveAt = now;
 
-    // Coleta automática do pão.
+    // Cada jogador pode coletar seu próprio pão.
     if (
         room.bread &&
-        !room.bread.taken &&
+        !playerAlreadyTookBread(room, player) &&
         !player.dead &&
         !player.won &&
         distance(player, room.bread) <= BREAD_PICKUP_DISTANCE
@@ -1509,7 +1527,7 @@ function updatePlayerPosition(
 
 
 // ==========================================
-// PEGAR O PÃO
+// PEGAR O PÃO INDIVIDUALMENTE
 // ==========================================
 
 function pickupBread(room, player) {
@@ -1518,7 +1536,7 @@ function pickupBread(room, player) {
         player.dead ||
         player.won ||
         !room.bread ||
-        room.bread.taken
+        playerAlreadyTookBread(room, player)
     ) {
         return;
     }
@@ -1535,7 +1553,13 @@ function pickupBread(room, player) {
         return;
     }
 
-    room.bread.taken = true;
+    // Registra somente o jogador que coletou.
+    // O pão não desaparece para os outros jogadores.
+    if (!Array.isArray(room.bread.takenBy)) {
+        room.bread.takenBy = [];
+    }
+
+    room.bread.takenBy.push(player.id);
 
     player.won = true;
     player.suspicion = 0;
@@ -1563,6 +1587,8 @@ function pickupBread(room, player) {
         message: "Você conseguiu pegar o pão!"
     });
 
+    // A mensagem informa quem pegou.
+    // O cliente deve remover o pão somente se o ID for o dele.
     broadcast(room, {
         type: "bread_taken",
 
@@ -1570,7 +1596,9 @@ function pickupBread(room, player) {
         player_id: player.id,
         player_name: player.name,
 
-        hideout: room.bread.hideout
+        hideout: room.bread.hideout,
+
+        takenBy: [...room.bread.takenBy]
     });
 
     sendRoomState(room);
@@ -1589,8 +1617,7 @@ function pickupBread(room, player) {
 // ==========================================
 
 function handleChat(room, player, message) {
-    // O chat funciona tanto durante a partida
-    // quanto no lobby, enquanto o jogador estiver na sala.
+    // Chat funciona durante a partida e no lobby.
     if (
         !room ||
         !player ||
@@ -2005,6 +2032,8 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Rodadas automáticas ativadas");
     console.log("Vitória individual pelo pão ativada");
     console.log("Coleta automática do pão ativada");
+    console.log("Pão permanece para os outros jogadores");
+
     console.log(
         "Distância para pegar o pão:",
         BREAD_PICKUP_DISTANCE,
