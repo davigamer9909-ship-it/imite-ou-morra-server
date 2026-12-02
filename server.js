@@ -26,10 +26,7 @@ const FARMER_VISION_DISTANCE = 14;
 const FARMER_VISION_ANGLE = 100;
 const FARMER_CATCH_DISTANCE = 1.6;
 
-const FARMER_GRAVITY = 24.0;
 const FARMER_GROUND_HEIGHT = 2.409;
-const FARMER_MAX_FALL_SPEED = 35.0;
-
 const BREAD_PICKUP_DISTANCE = 2.0;
 
 const MAP_MIN = -55;
@@ -69,12 +66,17 @@ const BREAD_HIDEOUTS = [
 ];
 
 const ANIMALS = [
-    "vaca", "galinha", "cachorro",
-    "porco", "ovelha", "cavalo"
+    "vaca",
+    "galinha",
+    "cachorro",
+    "porco",
+    "ovelha",
+    "cavalo"
 ];
 
 const rooms = new Map();
 const clients = new Map();
+
 
 // ==========================================
 // HTTP
@@ -111,6 +113,7 @@ const wss = new WebSocket.Server({
     maxPayload: MAX_MESSAGE_LENGTH
 });
 
+
 // ==========================================
 // UTILITÁRIOS
 // ==========================================
@@ -133,12 +136,15 @@ function distance(a, b) {
 
 function sanitizeName(name) {
     if (typeof name !== "string") return "Jogador";
+
     name = name.trim();
     return name ? name.substring(0, 20) : "Jogador";
 }
 
 function send(socket, data) {
-    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+        return false;
+    }
 
     try {
         socket.send(JSON.stringify(data));
@@ -150,7 +156,10 @@ function send(socket, data) {
 }
 
 function sendError(socket, message) {
-    send(socket, { type: "error", message });
+    send(socket, {
+        type: "error",
+        message
+    });
 }
 
 function broadcast(room, data) {
@@ -159,7 +168,9 @@ function broadcast(room, data) {
     const message = JSON.stringify(data);
 
     for (const player of room.players.values()) {
-        if (player.socket.readyState !== WebSocket.OPEN) continue;
+        if (player.socket.readyState !== WebSocket.OPEN) {
+            continue;
+        }
 
         try {
             player.socket.send(message);
@@ -203,13 +214,14 @@ function getPublicPlayer(player) {
 }
 
 /*
- * IMPORTANTE:
- * x = coordenada horizontal X
- * y = coordenada horizontal Z
- * height = altura vertical do personagem
+ * COORDENADAS DO FAZENDEIRO:
  *
- * Esse formato é compatível com o WebSocketClient que
- * monta Vector3(x, height, y).
+ * x = X horizontal do mundo Godot
+ * y = Z horizontal do mundo Godot
+ * height = Y vertical do mundo Godot
+ *
+ * O cliente deve montar:
+ * Vector3(x, height, y)
  */
 function getPublicFarmer(room) {
     const farmer = room.farmer;
@@ -219,13 +231,14 @@ function getPublicFarmer(room) {
         y: farmer.y,
         z: farmer.height,
         height: farmer.height,
-        vertical_velocity: farmer.verticalVelocity,
+        vertical_velocity: 0,
         target_id: farmer.targetId,
         mode: farmer.mode,
         rotation_y: farmer.rotationY,
         investigating: farmer.mode === "chasing"
     };
 }
+
 
 // ==========================================
 // PÃO
@@ -256,6 +269,7 @@ function sortearNovoPao(room) {
         message: "O pão foi escondido em algum lugar da fazenda!"
     });
 }
+
 
 // ==========================================
 // ESTADO DA SALA
@@ -296,6 +310,7 @@ function broadcastPositions(room) {
     });
 }
 
+
 // ==========================================
 // SALAS
 // ==========================================
@@ -319,12 +334,14 @@ function createRoomData(code) {
             y: FARMER_SPAWN.y,
             height: FARMER_HEIGHT,
             verticalVelocity: 0,
+
             targetId: null,
             mode: "walking",
             rotationY: 0,
+
             patrolIndex: 0,
             directionX: 0,
-            directionY: 1
+            directionY: -1
         },
 
         bread: {
@@ -343,6 +360,7 @@ function createRoomCode() {
 
     do {
         code = "";
+
         for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
             code += chars[Math.floor(Math.random() * chars.length)];
         }
@@ -399,7 +417,9 @@ function addPlayer(room, socket, playerName) {
 
     room.players.set(id, player);
 
-    if (!room.hostId) room.hostId = id;
+    if (!room.hostId) {
+        room.hostId = id;
+    }
 
     clients.set(socket, {
         roomCode: room.code,
@@ -430,6 +450,7 @@ function createRoom(socket, playerName) {
     rooms.set(code, room);
 
     const player = addPlayer(room, socket, playerName);
+
     if (!player) {
         rooms.delete(code);
         return;
@@ -484,7 +505,10 @@ function quickRoom(socket, playerName) {
     let selectedRoom = null;
 
     for (const room of rooms.values()) {
-        if (room.status === "waiting" && room.players.size < MAX_PLAYERS) {
+        if (
+            room.status === "waiting" &&
+            room.players.size < MAX_PLAYERS
+        ) {
             selectedRoom = room;
             break;
         }
@@ -509,6 +533,7 @@ function quickRoom(socket, playerName) {
     createRoom(socket, playerName);
 }
 
+
 // ==========================================
 // PARTIDA E RODADAS
 // ==========================================
@@ -520,12 +545,14 @@ function requestStartGame(socket, clientData) {
     }
 
     const room = rooms.get(clientData.roomCode);
+
     if (!room) {
         sendError(socket, "Sala não encontrada.");
         return;
     }
 
     const player = getRoomPlayer(room, clientData.playerId);
+
     if (!player) {
         sendError(socket, "Jogador não encontrado.");
         return;
@@ -556,7 +583,9 @@ function startGame(room) {
         room.status !== "waiting" ||
         room.players.size < MIN_PLAYERS ||
         room.players.size > MAX_PLAYERS
-    ) return false;
+    ) {
+        return false;
+    }
 
     room.status = "playing";
     room.round = 0;
@@ -571,7 +600,7 @@ function startGame(room) {
         rotationY: 0,
         patrolIndex: 0,
         directionX: 0,
-        directionY: 1
+        directionY: -1
     });
 
     sortearNovoPao(room);
@@ -633,6 +662,7 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 
     room.round++;
     resetRoundPlayers(room);
+
     room.currentAnimal = randomItem(ANIMALS);
 
     room.farmer.targetId = null;
@@ -653,6 +683,7 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 
     sendRoomState(room);
     broadcastPositions(room);
+
     return true;
 }
 
@@ -678,14 +709,20 @@ function verificarFimDaPartida(room) {
 
     room.status = "finished";
 
-    const winners = Array.from(room.players.values()).filter(p => p.won);
+    const winners = Array.from(room.players.values()).filter(
+        player => player.won
+    );
 
     broadcast(room, {
-        type: winners.length > 0 ? "all_players_finished" : "all_players_caught",
-        winners: winners.map(p => ({
-            id: p.id,
-            name: p.name
+        type: winners.length > 0
+            ? "all_players_finished"
+            : "all_players_caught",
+
+        winners: winners.map(player => ({
+            id: player.id,
+            name: player.name
         })),
+
         message: winners.length > 0
             ? "A partida terminou."
             : "Todos os jogadores foram eliminados."
@@ -693,6 +730,7 @@ function verificarFimDaPartida(room) {
 
     sendRoomState(room);
 }
+
 
 // ==========================================
 // IMITAÇÃO
@@ -705,7 +743,28 @@ function calcularSuspeita(percentage) {
     return 15;
 }
 
-function updateImitation(room, player, percentage) {
+/*
+ * Aceita pontuação enviada como:
+ *
+ * 74     = 74%
+ * 74.0   = 74%
+ * 0.74   = 74%
+ *
+ * O resultado final fica sempre entre 0 e 100.
+ */
+function normalizarPorcentagem(valor) {
+    if (typeof valor !== "number" || !Number.isFinite(valor)) {
+        return null;
+    }
+
+    if (valor > 0 && valor <= 1) {
+        valor *= 100;
+    }
+
+    return clamp(Math.round(valor), 0, 100);
+}
+
+function updateImitation(room, player, percentageRecebida) {
     const reject = message => send(player.socket, {
         type: "imitation_rejected",
         message,
@@ -713,7 +772,11 @@ function updateImitation(room, player, percentage) {
         attempts_used: player.attemptsUsed
     });
 
-    if (room.status !== "playing" || player.dead || player.won) {
+    if (
+        room.status !== "playing" ||
+        player.dead ||
+        player.won
+    ) {
         reject("A partida não está ativa.");
         return;
     }
@@ -728,7 +791,9 @@ function updateImitation(room, player, percentage) {
         return;
     }
 
-    if (typeof percentage !== "number" || !Number.isFinite(percentage)) {
+    const percentage = normalizarPorcentagem(percentageRecebida);
+
+    if (percentage === null) {
         reject("Porcentagem inválida.");
         return;
     }
@@ -743,14 +808,17 @@ function updateImitation(room, player, percentage) {
         return;
     }
 
-    percentage = clamp(Math.round(percentage), 0, 100);
-
     player.lastImitationAt = now;
     player.attemptsUsed++;
-    player.attemptsLeft = Math.max(0, MAX_ATTEMPTS - player.attemptsUsed);
+    player.attemptsLeft = Math.max(
+        0,
+        MAX_ATTEMPTS - player.attemptsUsed
+    );
+
     player.imitation = percentage;
 
-    // REGRA: 50% EXATOS NÃO APROVAM.
+    // 50% exatos não aprovam.
+    // 51% ou mais aprovam.
     const passou = percentage > MIN_PERFECTION;
     const eliminado = !passou && player.attemptsLeft <= 0;
 
@@ -778,6 +846,10 @@ function updateImitation(room, player, percentage) {
             room.farmer.mode = "walking";
         }
     }
+
+    console.log(
+        `[IMITAÇÃO] ${player.name}: ${percentage}% | passou=${passou} | tentativas=${player.attemptsUsed}/${MAX_ATTEMPTS}`
+    );
 
     send(player.socket, {
         type: "imitation_attempt_result",
@@ -834,12 +906,14 @@ function updateImitation(room, player, percentage) {
 
     sendRoomState(room);
     broadcastPositions(room);
+
     verificarFimDaPartida(room);
 
     if (room.status === "playing") {
         verificarFimDaRodada(room);
     }
 }
+
 
 // ==========================================
 // FAZENDEIRO: VISÃO E DIREÇÃO
@@ -850,7 +924,10 @@ function farmerCanSeePlayer(farmer, player) {
     const dy = player.y - farmer.y;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > FARMER_VISION_DISTANCE || dist < 0.01) {
+    if (
+        dist > FARMER_VISION_DISTANCE ||
+        dist < 0.01
+    ) {
         return false;
     }
 
@@ -880,28 +957,70 @@ function farmerCanSeePlayer(farmer, player) {
 
 function setFarmerDirection(farmer, dx, dy) {
     const length = Math.hypot(dx, dy);
+
     if (length < 0.001) return;
 
     farmer.directionX = dx / length;
     farmer.directionY = dy / length;
 
+    // O modelo do fazendeiro olha para -Z.
+    // O eixo Y do servidor corresponde ao Z do Godot.
     farmer.rotationY = Math.atan2(
         -farmer.directionX,
         -farmer.directionY
     );
 }
 
+
+// ==========================================
+// ESCOLHA ESTÁVEL DO ALVO
+// ==========================================
+
+function getValidFarmerTarget(room) {
+    const farmer = room.farmer;
+
+    if (!farmer.targetId) return null;
+
+    const player = room.players.get(farmer.targetId);
+
+    if (!player) return null;
+
+    if (
+        player.dead ||
+        player.won ||
+        player.passedRound
+    ) {
+        return null;
+    }
+
+    return player;
+}
+
 function chooseFarmerTarget(room) {
     const farmer = room.farmer;
+
+    // Mantém o alvo atual enquanto ele continuar válido.
+    // Isso evita o fazendeiro trocar de direção repetidamente.
+    const currentTarget = getValidFarmerTarget(room);
+
+    if (currentTarget) {
+        return currentTarget;
+    }
+
+    farmer.targetId = null;
+
     const activePlayers = getActivePlayers(room);
 
     let suspiciousTarget = null;
     let bestSuspicion = -1;
 
     for (const player of activePlayers) {
-        if (player.passedRound || player.suspicion <= 0) continue;
+        if (player.passedRound || player.suspicion <= 0) {
+            continue;
+        }
 
-        const score = player.suspicion -
+        const score =
+            player.suspicion -
             distance(farmer, player) * 0.5;
 
         if (score > bestSuspicion) {
@@ -910,14 +1029,19 @@ function chooseFarmerTarget(room) {
         }
     }
 
-    if (suspiciousTarget) return suspiciousTarget;
+    if (suspiciousTarget) {
+        return suspiciousTarget;
+    }
 
     let visibleTarget = null;
     let nearestDistance = Infinity;
 
     for (const player of activePlayers) {
         if (player.passedRound) continue;
-        if (!farmerCanSeePlayer(farmer, player)) continue;
+
+        if (!farmerCanSeePlayer(farmer, player)) {
+            continue;
+        }
 
         const dist = distance(farmer, player);
 
@@ -929,6 +1053,11 @@ function chooseFarmerTarget(room) {
 
     return visibleTarget;
 }
+
+
+// ==========================================
+// MOVIMENTO DO FAZENDEIRO
+// ==========================================
 
 function moveFarmerTowards(farmer, target, speed, delta) {
     const dx = target.x - farmer.x;
@@ -946,22 +1075,8 @@ function moveFarmerTowards(farmer, target, speed, delta) {
 
     farmer.x = clamp(farmer.x, MAP_MIN, MAP_MAX);
     farmer.y = clamp(farmer.y, MAP_MIN, MAP_MAX);
-}
 
-function updateFarmerGravity(farmer, delta) {
-    farmer.verticalVelocity -= FARMER_GRAVITY * delta;
-
-    farmer.verticalVelocity = Math.max(
-        farmer.verticalVelocity,
-        -FARMER_MAX_FALL_SPEED
-    );
-
-    farmer.height += farmer.verticalVelocity * delta;
-
-    if (farmer.height <= FARMER_GROUND_HEIGHT) {
-        farmer.height = FARMER_GROUND_HEIGHT;
-        farmer.verticalVelocity = 0;
-    }
+    farmer.height = FARMER_GROUND_HEIGHT;
 }
 
 function updateFarmerPatrol(room, delta) {
@@ -976,10 +1091,16 @@ function updateFarmerPatrol(room, delta) {
     if (distance(farmer, point) < 1.0) {
         farmer.patrolIndex =
             (farmer.patrolIndex + 1) % PATROL_POINTS.length;
+
         return;
     }
 
-    moveFarmerTowards(farmer, point, FARMER_WALK_SPEED, delta);
+    moveFarmerTowards(
+        farmer,
+        point,
+        FARMER_WALK_SPEED,
+        delta
+    );
 }
 
 function updateFarmer(room, delta) {
@@ -988,7 +1109,10 @@ function updateFarmer(room, delta) {
     const farmer = room.farmer;
     const target = chooseFarmerTarget(room);
 
-    updateFarmerGravity(farmer, delta);
+    // O chão é plano neste mapa.
+    // Mantemos a altura fixa para não criar oscilação vertical.
+    farmer.height = FARMER_GROUND_HEIGHT;
+    farmer.verticalVelocity = 0;
 
     if (target) {
         farmer.targetId = target.id;
@@ -1003,9 +1127,17 @@ function updateFarmer(room, delta) {
             ? FARMER_RUN_SPEED
             : FARMER_WALK_SPEED;
 
-        moveFarmerTowards(farmer, target, speed, delta);
+        moveFarmerTowards(
+            farmer,
+            target,
+            speed,
+            delta
+        );
 
-        if (distance(farmer, target) <= FARMER_CATCH_DISTANCE) {
+        if (
+            distance(farmer, target) <=
+            FARMER_CATCH_DISTANCE
+        ) {
             catchPlayer(room, target);
         }
 
@@ -1014,11 +1146,23 @@ function updateFarmer(room, delta) {
 
     farmer.targetId = null;
     farmer.mode = "walking";
+
     updateFarmerPatrol(room, delta);
 }
 
+
+// ==========================================
+// CAPTURAR JOGADOR
+// ==========================================
+
 function catchPlayer(room, player) {
-    if (room.status !== "playing" || player.dead || player.won) return;
+    if (
+        room.status !== "playing" ||
+        player.dead ||
+        player.won
+    ) {
+        return;
+    }
 
     player.dead = true;
     player.suspicion = 0;
@@ -1056,6 +1200,7 @@ function catchPlayer(room, player) {
 
     sendRoomState(room);
     broadcastPositions(room);
+
     verificarFimDaPartida(room);
 
     if (room.status === "playing") {
@@ -1063,52 +1208,91 @@ function catchPlayer(room, player) {
     }
 }
 
+
 // ==========================================
 // MOVIMENTO DOS JOGADORES
 // ==========================================
 
-function updatePlayerPosition(room, player, x, y, height, animationData = {}) {
-    if (room.status !== "playing" || player.dead || player.won) return;
+function updatePlayerPosition(
+    room,
+    player,
+    x,
+    y,
+    height,
+    animationData = {}
+) {
+    if (
+        room.status !== "playing" ||
+        player.dead ||
+        player.won
+    ) {
+        return;
+    }
 
     if (
         typeof x !== "number" ||
         typeof y !== "number" ||
         !Number.isFinite(x) ||
         !Number.isFinite(y)
-    ) return;
+    ) {
+        return;
+    }
 
-    if (typeof height !== "number" || !Number.isFinite(height)) {
+    if (
+        typeof height !== "number" ||
+        !Number.isFinite(height)
+    ) {
         height = player.height;
     }
 
     x = clamp(x, MAP_MIN, MAP_MAX);
     y = clamp(y, MAP_MIN, MAP_MAX);
-    height = clamp(height, MIN_PLAYER_HEIGHT, MAX_PLAYER_HEIGHT);
+    height = clamp(
+        height,
+        MIN_PLAYER_HEIGHT,
+        MAX_PLAYER_HEIGHT
+    );
 
     const now = Date.now();
-    const elapsed = Math.max(0.05, (now - player.lastMoveAt) / 1000);
+
+    const elapsed = Math.max(
+        0.05,
+        (now - player.lastMoveAt) / 1000
+    );
+
     const validatedTime = Math.min(elapsed, 0.5);
 
-    const maxDistance = PLAYER_SPEED_LIMIT * validatedTime + 0.5;
+    const maxDistance =
+        PLAYER_SPEED_LIMIT * validatedTime + 0.5;
+
     const maxVerticalDistance =
         PLAYER_VERTICAL_SPEED_LIMIT * validatedTime + 0.75;
 
-    if (distance(player, { x, y }) > maxDistance) return;
+    if (distance(player, { x, y }) > maxDistance) {
+        return;
+    }
 
-    if (Math.abs(height - player.lastHeight) > maxVerticalDistance) {
+    if (
+        Math.abs(height - player.lastHeight) >
+        maxVerticalDistance
+    ) {
         return;
     }
 
     player.lastX = player.x;
     player.lastY = player.y;
+
     player.x = x;
     player.y = y;
+
     player.lastHeight = height;
     player.height = height;
 
     player.moving = Boolean(animationData.moving);
     player.running = Boolean(animationData.running);
-    player.jumping = height > PLAYER_HEIGHT_SPAWN + 0.15;
+
+    player.jumping =
+        height > PLAYER_HEIGHT_SPAWN + 0.15;
 
     if (
         typeof animationData.rotation_y === "number" &&
@@ -1120,6 +1304,7 @@ function updatePlayerPosition(room, player, x, y, height, animationData = {}) {
     player.lastMoveAt = now;
 }
 
+
 // ==========================================
 // PEGAR O PÃO
 // ==========================================
@@ -1130,10 +1315,18 @@ function pickupBread(room, player) {
         player.dead ||
         player.won ||
         room.bread.taken
-    ) return;
+    ) {
+        return;
+    }
 
-    if (distance(player, room.bread) > BREAD_PICKUP_DISTANCE) {
-        sendError(player.socket, "Você está longe demais do pão.");
+    if (
+        distance(player, room.bread) >
+        BREAD_PICKUP_DISTANCE
+    ) {
+        sendError(
+            player.socket,
+            "Você está longe demais do pão."
+        );
         return;
     }
 
@@ -1167,12 +1360,14 @@ function pickupBread(room, player) {
 
     sendRoomState(room);
     broadcastPositions(room);
+
     verificarFimDaPartida(room);
 
     if (room.status === "playing") {
         verificarFimDaRodada(room);
     }
 }
+
 
 // ==========================================
 // CHAT
@@ -1184,9 +1379,12 @@ function handleChat(room, player, message) {
         player.dead ||
         player.won ||
         typeof message !== "string"
-    ) return;
+    ) {
+        return;
+    }
 
     message = message.trim().substring(0, MAX_CHAT_LENGTH);
+
     if (!message) return;
 
     broadcast(room, {
@@ -1199,20 +1397,24 @@ function handleChat(room, player, message) {
     });
 }
 
+
 // ==========================================
 // SAIR DA SALA
 // ==========================================
 
 function leaveRoom(socket, disconnected = false) {
     const clientData = clients.get(socket);
+
     if (!clientData) return;
 
     const room = rooms.get(clientData.roomCode);
+
     clients.delete(socket);
 
     if (!room) return;
 
     const player = room.players.get(clientData.playerId);
+
     if (!player) return;
 
     room.players.delete(player.id);
@@ -1252,6 +1454,7 @@ function leaveRoom(socket, disconnected = false) {
     broadcastPositions(room);
 }
 
+
 // ==========================================
 // MENSAGENS
 // ==========================================
@@ -1266,7 +1469,10 @@ function handleMessage(socket, data) {
         return;
     }
 
-    if (!message || typeof message.type !== "string") {
+    if (
+        !message ||
+        typeof message.type !== "string"
+    ) {
         sendError(socket, "Tipo de mensagem inválido.");
         return;
     }
@@ -1279,7 +1485,11 @@ function handleMessage(socket, data) {
                 sendError(socket, "Você já está em uma sala.");
                 return;
             }
-            createRoom(socket, message.name || message.player_name);
+
+            createRoom(
+                socket,
+                message.name || message.player_name
+            );
             break;
 
         case "join_room":
@@ -1287,6 +1497,7 @@ function handleMessage(socket, data) {
                 sendError(socket, "Você já está em uma sala.");
                 return;
             }
+
             joinRoom(
                 socket,
                 message.code || message.room_code,
@@ -1300,7 +1511,11 @@ function handleMessage(socket, data) {
                 sendError(socket, "Você já está em uma sala.");
                 return;
             }
-            quickRoom(socket, message.name || message.player_name);
+
+            quickRoom(
+                socket,
+                message.name || message.player_name
+            );
             break;
 
         case "start_game":
@@ -1313,7 +1528,11 @@ function handleMessage(socket, data) {
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
 
-            const player = getRoomPlayer(room, clientData.playerId);
+            const player = getRoomPlayer(
+                room,
+                clientData.playerId
+            );
+
             if (!player) return;
 
             updatePlayerPosition(
@@ -1328,6 +1547,7 @@ function handleMessage(socket, data) {
                     rotation_y: message.rotation_y
                 }
             );
+
             break;
         }
 
@@ -1340,10 +1560,19 @@ function handleMessage(socket, data) {
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
 
-            const player = getRoomPlayer(room, clientData.playerId);
+            const player = getRoomPlayer(
+                room,
+                clientData.playerId
+            );
+
             if (!player) return;
 
-            updateImitation(room, player, message.percentage);
+            updateImitation(
+                room,
+                player,
+                message.percentage
+            );
+
             break;
         }
 
@@ -1353,7 +1582,11 @@ function handleMessage(socket, data) {
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
 
-            const player = getRoomPlayer(room, clientData.playerId);
+            const player = getRoomPlayer(
+                room,
+                clientData.playerId
+            );
+
             if (!player) return;
 
             pickupBread(room, player);
@@ -1367,10 +1600,19 @@ function handleMessage(socket, data) {
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
 
-            const player = getRoomPlayer(room, clientData.playerId);
+            const player = getRoomPlayer(
+                room,
+                clientData.playerId
+            );
+
             if (!player) return;
 
-            handleChat(room, player, message.message);
+            handleChat(
+                room,
+                player,
+                message.message
+            );
+
             break;
         }
 
@@ -1379,14 +1621,21 @@ function handleMessage(socket, data) {
             break;
 
         case "ping":
-            send(socket, { type: "pong", time: Date.now() });
+            send(socket, {
+                type: "pong",
+                time: Date.now()
+            });
             break;
 
         default:
-            sendError(socket, "Ação desconhecida: " + message.type);
+            sendError(
+                socket,
+                "Ação desconhecida: " + message.type
+            );
             break;
     }
 }
+
 
 // ==========================================
 // WEBSOCKET
@@ -1407,18 +1656,32 @@ wss.on("connection", socket => {
         try {
             handleMessage(socket, data);
         } catch (error) {
-            console.error("Erro ao processar mensagem:", error);
-            sendError(socket, "Erro interno ao processar a mensagem.");
+            console.error(
+                "Erro ao processar mensagem:",
+                error
+            );
+
+            sendError(
+                socket,
+                "Erro interno ao processar a mensagem."
+            );
         }
     });
 
-    socket.on("close", () => leaveRoom(socket, true));
+    socket.on("close", () => {
+        leaveRoom(socket, true);
+    });
 
     socket.on("error", error => {
-        console.error("Erro WebSocket:", error.message);
+        console.error(
+            "Erro WebSocket:",
+            error.message
+        );
+
         leaveRoom(socket, true);
     });
 });
+
 
 // ==========================================
 // LOOP PRINCIPAL
@@ -1428,9 +1691,15 @@ setInterval(() => {
     const now = Date.now();
 
     for (const room of rooms.values()) {
-        if (room.status !== "playing") continue;
+        if (room.status !== "playing") {
+            continue;
+        }
 
-        const delta = Math.min((now - room.lastTick) / 1000, 0.2);
+        const delta = Math.min(
+            (now - room.lastTick) / 1000,
+            0.2
+        );
+
         room.lastTick = now;
 
         updateFarmer(room, delta);
@@ -1453,6 +1722,7 @@ setInterval(() => {
     }
 }, TICK_RATE);
 
+
 // ==========================================
 // INICIALIZAÇÃO
 // ==========================================
@@ -1474,10 +1744,11 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Tentativas:", MAX_ATTEMPTS);
     console.log("Perfeição mínima: acima de", MIN_PERFECTION + "%");
     console.log("Animais:", ANIMALS.join(", "));
+    console.log("Perseguição estável ativada");
+    console.log("Altura do fazendeiro fixa ativada");
     console.log("Patrulha do fazendeiro ativada");
-    console.log("Gravidade do fazendeiro ativada");
-    console.log("Perseguição e corrida ativadas");
     console.log("Rodadas automáticas ativadas");
     console.log("Vitória individual pelo pão ativada");
+    console.log("Normalização de pontuação ativada");
     console.log("WebSocket ativo");
 });
