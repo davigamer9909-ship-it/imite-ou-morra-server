@@ -12,7 +12,6 @@ const MAX_PLAYERS = 5;
 const ROOM_CODE_LENGTH = 5;
 
 const TICK_RATE = 100;
-const START_COUNTDOWN = 8000;
 
 const MAX_ATTEMPTS = 5;
 const MIN_PERFECTION = 50;
@@ -256,7 +255,6 @@ function getRoomState(room) {
 function sendRoomState(room) {
 	const state = getRoomState(room);
 
-	// Compatibilidade: dados na raiz e também dentro de state.
 	broadcast(room, {
 		type: "room_state",
 
@@ -280,16 +278,11 @@ function broadcastPositions(room) {
 		getPublicPlayer
 	);
 
-	// Atualiza todos os gnomos em todos os clientes.
 	broadcast(room, {
 		type: "positions_updated",
 		players: players
 	});
 
-	// Mantém compatibilidade com clientes que usam player_moved.
-	// O estado completo acima é a fonte principal de sincronização.
-
-	// O servidor é o único responsável pelo movimento do fazendeiro.
 	broadcast(room, {
 		type: "farmer_position",
 
@@ -315,7 +308,9 @@ function createRoomData(code) {
 
 		hostId: null,
 
+		// Não existe mais início automático.
 		startAt: 0,
+
 		lastTick: Date.now(),
 
 		lastPositionBroadcastAt: 0,
@@ -424,7 +419,6 @@ function addPlayer(room, socket, playerName) {
 	socket.playerId = id;
 	socket.roomCode = room.code;
 
-	// O cliente recebe seu ID depois de entrar na sala.
 	send(socket, {
 		type: "connected",
 		id: id,
@@ -435,18 +429,6 @@ function addPlayer(room, socket, playerName) {
 		type: "player_joined",
 		player: getPublicPlayer(player)
 	});
-
-	if (
-		room.players.size >= MIN_PLAYERS &&
-		room.startAt === 0
-	) {
-		room.startAt = Date.now() + START_COUNTDOWN;
-
-		broadcast(room, {
-			type: "countdown",
-			duration: START_COUNTDOWN
-		});
-	}
 
 	return player;
 }
@@ -532,6 +514,71 @@ function quickRoom(socket, playerName) {
 
 
 // ==========================================
+// INICIAR PARTIDA MANUALMENTE
+// ==========================================
+
+function requestStartGame(socket, clientData) {
+	if (!clientData) {
+		sendError(socket, "Entre em uma sala primeiro.");
+		return;
+	}
+
+	const room = rooms.get(clientData.roomCode);
+
+	if (!room) {
+		sendError(socket, "Sala não encontrada.");
+		return;
+	}
+
+	const player = getRoomPlayer(
+		room,
+		clientData.playerId
+	);
+
+	if (!player) {
+		sendError(socket, "Jogador não encontrado na sala.");
+		return;
+	}
+
+	if (room.status !== "waiting") {
+		sendError(socket, "A partida já foi iniciada.");
+		return;
+	}
+
+	if (room.hostId !== player.id) {
+		sendError(socket, "Somente o anfitrião pode iniciar a partida.");
+		return;
+	}
+
+	if (room.players.size < MIN_PLAYERS) {
+		sendError(
+			socket,
+			"São necessários pelo menos 2 jogadores para iniciar."
+		);
+		return;
+	}
+
+	if (room.players.size > MAX_PLAYERS) {
+		sendError(socket, "Quantidade máxima de jogadores excedida.");
+		return;
+	}
+
+	console.log(
+		"Anfitrião",
+		player.name,
+		"iniciou a sala",
+		room.code
+	);
+
+	const iniciou = startGame(room);
+
+	if (!iniciou) {
+		sendError(socket, "Não foi possível iniciar a partida.");
+	}
+}
+
+
+// ==========================================
 // SISTEMA DE RODADAS
 // ==========================================
 
@@ -562,15 +609,19 @@ function sortearAnimal() {
 
 function startGame(room) {
 	if (room.status !== "waiting") {
-		return;
+		return false;
 	}
 
 	if (room.players.size < MIN_PLAYERS) {
-		room.startAt = 0;
-		return;
+		return false;
+	}
+
+	if (room.players.size > MAX_PLAYERS) {
+		return false;
 	}
 
 	room.status = "playing";
+	room.startAt = 0;
 	room.round = 0;
 
 	room.farmer.x = MAP_WIDTH / 2;
@@ -609,6 +660,8 @@ function startGame(room) {
 	room.lastStateBroadcastAt = 0;
 
 	iniciarNovaRodada(room, true);
+
+	return true;
 }
 
 
@@ -1279,10 +1332,9 @@ function leaveRoom(socket, disconnected = false) {
 		room.status === "waiting" &&
 		room.players.size < MIN_PLAYERS
 	) {
-		room.startAt = 0;
-
 		broadcast(room, {
-			type: "countdown_cancelled"
+			type: "waiting_for_players",
+			message: "Aguardando pelo menos 2 jogadores."
 		});
 	}
 
@@ -1362,6 +1414,12 @@ function handleMessage(socket, data) {
 			}
 
 			quickRoom(socket, message.name);
+			break;
+		}
+
+		// NOVO COMANDO: BOTÃO JOGAR
+		case "start_game": {
+			requestStartGame(socket, clientData);
 			break;
 		}
 
@@ -1514,14 +1572,8 @@ setInterval(() => {
 	const now = Date.now();
 
 	for (const room of rooms.values()) {
+		// Salas aguardam o anfitrião apertar JOGAR.
 		if (room.status === "waiting") {
-			if (
-				room.startAt > 0 &&
-				now >= room.startAt
-			) {
-				startGame(room);
-			}
-
 			continue;
 		}
 
@@ -1581,8 +1633,14 @@ server.listen(PORT, "0.0.0.0", () => {
 	console.log("Tentativas:", MAX_ATTEMPTS);
 	console.log("Perfeição mínima:", MIN_PERFECTION + "%");
 
-	console.log("Sincronização:", POSITION_BROADCAST_INTERVAL + "ms");
-	console.log("Fazendeiro: controlado pelo servidor");
+	console.log("Início automático: DESATIVADO");
+	console.log("Início manual: botão JOGAR do anfitrião");
 
+	console.log(
+		"Sincronização:",
+		POSITION_BROADCAST_INTERVAL + "ms"
+	);
+
+	console.log("Fazendeiro: controlado pelo servidor");
 	console.log("WebSocket ativo");
 });
