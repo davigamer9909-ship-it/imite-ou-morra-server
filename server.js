@@ -26,8 +26,13 @@ const MAP_MIN = -55;
 const MAP_MAX = 55;
 
 const PLAYER_SPAWN = { x: 0.0, y: 2.06 };
+const PLAYER_HEIGHT_SPAWN = 2.374;
+
 const FARMER_SPAWN = { x: 4.519, y: -20.0 };
 const BREAD_SPAWN = { x: 10.0, y: -15.0 };
+
+const MIN_PLAYER_HEIGHT = -10.0;
+const MAX_PLAYER_HEIGHT = 30.0;
 
 const MAX_MESSAGE_LENGTH = 12000;
 const MAX_CHAT_LENGTH = 240;
@@ -193,6 +198,7 @@ function getPublicPlayer(player) {
 
 		x: player.x,
 		y: player.y,
+		height: player.height,
 
 		dead: player.dead,
 		won: player.won,
@@ -364,6 +370,7 @@ function addPlayer(room, socket, playerName) {
 
 		x: pos.x,
 		y: pos.y,
+		height: PLAYER_HEIGHT_SPAWN,
 
 		lastX: pos.x,
 		lastY: pos.y,
@@ -593,9 +600,9 @@ function startGame(room) {
 		player.attemptsUsed = 0;
 		player.passedRound = false;
 
-		// A posição inicial coincide com o spawn do gnomo.
 		player.x = PLAYER_SPAWN.x;
 		player.y = PLAYER_SPAWN.y;
+		player.height = PLAYER_HEIGHT_SPAWN;
 
 		player.lastX = player.x;
 		player.lastY = player.y;
@@ -967,7 +974,7 @@ function catchPlayer(room, player) {
 // MOVIMENTO DOS JOGADORES
 // ==========================================
 
-function updatePlayerPosition(room, player, x, y) {
+function updatePlayerPosition(room, player, x, y, height) {
 	if (
 		room.status !== "playing" ||
 		player.dead ||
@@ -979,14 +986,21 @@ function updatePlayerPosition(room, player, x, y) {
 	if (
 		typeof x !== "number" ||
 		typeof y !== "number" ||
+		typeof height !== "number" ||
 		!Number.isFinite(x) ||
-		!Number.isFinite(y)
+		!Number.isFinite(y) ||
+		!Number.isFinite(height)
 	) {
 		return;
 	}
 
 	x = clamp(x, MAP_MIN, MAP_MAX);
 	y = clamp(y, MAP_MIN, MAP_MAX);
+	height = clamp(
+		height,
+		MIN_PLAYER_HEIGHT,
+		MAX_PLAYER_HEIGHT
+	);
 
 	const now = Date.now();
 
@@ -995,9 +1009,14 @@ function updatePlayerPosition(room, player, x, y) {
 		(now - player.lastMoveAt) / 1000
 	);
 
-	const maxDistance = PLAYER_SPEED_LIMIT * Math.min(elapsed, 0.5) + 0.5;
+	const maxDistance =
+		PLAYER_SPEED_LIMIT * Math.min(elapsed, 0.5) + 0.5;
 
 	const newDistance = distance(player, { x, y });
+
+	// A altura é atualizada mesmo se o movimento horizontal
+	// for rejeitado pela validação de velocidade.
+	player.height = height;
 
 	if (newDistance > maxDistance) {
 		return;
@@ -1217,7 +1236,14 @@ function handleMessage(socket, data) {
 			const player = getRoomPlayer(room, clientData.playerId);
 			if (!player) return;
 
-			updatePlayerPosition(room, player, message.x, message.y);
+			updatePlayerPosition(
+				room,
+				player,
+				message.x,
+				message.y,
+				message.height
+			);
+
 			break;
 		}
 
@@ -1368,6 +1394,7 @@ server.listen(PORT, "0.0.0.0", () => {
 	console.log("Início automático: DESATIVADO");
 	console.log("Início manual: botão JOGAR");
 	console.log("Mapa: coordenadas 3D convertidas em X/Z");
+	console.log("Altura dos jogadores: sincronizada");
 	console.log("Sincronização:", POSITION_BROADCAST_INTERVAL + "ms");
 	console.log("WebSocket ativo");
 });
