@@ -27,14 +27,14 @@ const BREAD_PICKUP_DISTANCE = 2.0;
 const MAP_MIN = -55;
 const MAP_MAX = 55;
 
-const PLAYER_SPAWN = { x: 0.0, y: 2.06 };
+const PLAYER_SPAWN = { x: 0, y: 2.06 };
 const PLAYER_HEIGHT_SPAWN = 2.374;
 
-const FARMER_SPAWN = { x: 4.519, y: -20.0 };
-const BREAD_SPAWN = { x: 10.0, y: -15.0 };
+const FARMER_SPAWN = { x: 4.519, y: -20 };
+const BREAD_SPAWN = { x: 10, y: -15 };
 
-const MIN_PLAYER_HEIGHT = -10.0;
-const MAX_PLAYER_HEIGHT = 30.0;
+const MIN_PLAYER_HEIGHT = -10;
+const MAX_PLAYER_HEIGHT = 30;
 
 const MAX_MESSAGE_LENGTH = 12000;
 const MAX_CHAT_LENGTH = 240;
@@ -114,11 +114,8 @@ function createRoomCode() {
 	return code;
 }
 
-function randomPosition() {
-	return {
-		x: PLAYER_SPAWN.x,
-		y: PLAYER_SPAWN.y
-	};
+function clamp(value, min, max) {
+	return Math.max(min, Math.min(max, value));
 }
 
 function distance(a, b) {
@@ -126,10 +123,6 @@ function distance(a, b) {
 	const dy = a.y - b.y;
 
 	return Math.sqrt(dx * dx + dy * dy);
-}
-
-function clamp(value, min, max) {
-	return Math.max(min, Math.min(max, value));
 }
 
 function sanitizeName(name) {
@@ -249,31 +242,22 @@ function getRoomState(room) {
 }
 
 function sendRoomState(room) {
-	const state = getRoomState(room);
-
 	broadcast(room, {
 		type: "room_state",
-		...state,
-		state
+		...getRoomState(room)
 	});
 }
-
-// ==========================================
-// SINCRONIZAÇÃO
-// ==========================================
 
 function broadcastPositions(room) {
 	if (room.status !== "playing") {
 		return;
 	}
 
-	const players = Array.from(room.players.values()).map(
-		getPublicPlayer
-	);
-
 	broadcast(room, {
 		type: "positions_updated",
-		players
+		players: Array.from(room.players.values()).map(
+			getPublicPlayer
+		)
 	});
 
 	broadcast(room, {
@@ -351,24 +335,23 @@ function addPlayer(room, socket, playerName) {
 	}
 
 	if (room.status !== "waiting") {
-		sendError(socket, "A partida desta sala já começou.");
+		sendError(socket, "A partida já começou.");
 		return null;
 	}
 
 	const id = createId();
-	const pos = randomPosition();
 
 	const player = {
 		id,
 		name: sanitizeName(playerName),
 		socket,
 
-		x: pos.x,
-		y: pos.y,
+		x: PLAYER_SPAWN.x,
+		y: PLAYER_SPAWN.y,
 		height: PLAYER_HEIGHT_SPAWN,
 
-		lastX: pos.x,
-		lastY: pos.y,
+		lastX: PLAYER_SPAWN.x,
+		lastY: PLAYER_SPAWN.y,
 		lastHeight: PLAYER_HEIGHT_SPAWN,
 
 		imitation: 0,
@@ -436,9 +419,7 @@ function joinRoom(socket, code, playerName) {
 
 	const player = addPlayer(room, socket, playerName);
 
-	if (!player) {
-		return;
-	}
+	if (!player) return;
 
 	send(socket, {
 		type: "room_joined",
@@ -471,9 +452,7 @@ function quickRoom(socket, playerName) {
 			playerName
 		);
 
-		if (!player) {
-			return;
-		}
+		if (!player) return;
 
 		send(socket, {
 			type: "quick_room_joined",
@@ -491,7 +470,7 @@ function quickRoom(socket, playerName) {
 }
 
 // ==========================================
-// INÍCIO MANUAL
+// INÍCIO DA PARTIDA
 // ==========================================
 
 function requestStartGame(socket, clientData) {
@@ -529,41 +508,9 @@ function requestStartGame(socket, clientData) {
 		return;
 	}
 
-	if (room.players.size > MAX_PLAYERS) {
-		sendError(socket, "Quantidade máxima excedida.");
-		return;
-	}
-
 	if (!startGame(room)) {
-		sendError(socket, "Não foi possível iniciar a partida.");
+		sendError(socket, "Não foi possível iniciar.");
 	}
-}
-
-// ==========================================
-// RODADAS
-// ==========================================
-
-function resetRoundPlayers(room) {
-	for (const player of room.players.values()) {
-		if (player.dead || player.won) {
-			continue;
-		}
-
-		player.imitation = 0;
-		player.suspicion = 0;
-
-		player.attemptsLeft = MAX_ATTEMPTS;
-		player.attemptsUsed = 0;
-
-		player.passedRound = false;
-		player.lastImitationAt = 0;
-	}
-}
-
-function sortearAnimal() {
-	return ANIMALS[
-		Math.floor(Math.random() * ANIMALS.length)
-	];
 }
 
 function startGame(room) {
@@ -607,6 +554,7 @@ function startGame(room) {
 		player.lastHeight = player.height;
 
 		player.lastMoveAt = Date.now();
+		player.lastImitationAt = 0;
 	}
 
 	room.lastTick = Date.now();
@@ -618,6 +566,31 @@ function startGame(room) {
 	console.log("Partida iniciada:", room.code);
 
 	return true;
+}
+
+// ==========================================
+// RODADAS
+// ==========================================
+
+function resetRoundPlayers(room) {
+	for (const player of room.players.values()) {
+		if (player.dead || player.won) continue;
+
+		player.imitation = 0;
+		player.suspicion = 0;
+
+		player.attemptsLeft = MAX_ATTEMPTS;
+		player.attemptsUsed = 0;
+
+		player.passedRound = false;
+		player.lastImitationAt = 0;
+	}
+}
+
+function sortearAnimal() {
+	return ANIMALS[
+		Math.floor(Math.random() * ANIMALS.length)
+	];
 }
 
 function iniciarNovaRodada(room, primeiraRodada = false) {
@@ -632,19 +605,19 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 	resetRoundPlayers(room);
 	room.currentAnimal = sortearAnimal();
 
-	if (!primeiraRodada) {
-		broadcast(room, {
-			type: "round_advanced",
-			round: room.round,
-			animal: room.currentAnimal,
-			message: "Todos passaram! Uma nova rodada começou!"
-		});
-	} else {
+	if (primeiraRodada) {
 		broadcast(room, {
 			type: "game_started",
 			round: room.round,
 			animal: room.currentAnimal,
 			state: getRoomState(room)
+		});
+	} else {
+		broadcast(room, {
+			type: "round_advanced",
+			round: room.round,
+			animal: room.currentAnimal,
+			message: "Todos passaram! Uma nova rodada começou!"
 		});
 	}
 
@@ -668,9 +641,7 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 }
 
 function verificarFimDaRodada(room) {
-	if (room.status !== "playing") {
-		return;
-	}
+	if (room.status !== "playing") return;
 
 	const ativos = getActivePlayers(room);
 
@@ -687,13 +658,9 @@ function verificarFimDaRodada(room) {
 // ==========================================
 
 function verificarFimDaPartida(room) {
-	if (room.status !== "playing") {
-		return;
-	}
+	if (room.status !== "playing") return;
 
-	if (getActivePlayers(room).length > 0) {
-		return;
-	}
+	if (getActivePlayers(room).length > 0) return;
 
 	room.status = "finished";
 
@@ -706,7 +673,7 @@ function verificarFimDaPartida(room) {
 			? "all_players_finished"
 			: "all_players_caught",
 		message: vencedores.length > 0
-			? "Todos os jogadores terminaram a partida."
+			? "A partida terminou."
 			: "Todos os jogadores foram eliminados."
 	});
 
@@ -721,8 +688,7 @@ function calcularSuspeita(percentage) {
 	if (percentage <= 20) return 100;
 	if (percentage <= 49) return 75;
 	if (percentage <= 89) return 25;
-	if (percentage < 100) return 15;
-	return 55;
+	return 15;
 }
 
 function updateImitation(room, player, percentage) {
@@ -765,12 +731,21 @@ function updateImitation(room, player, percentage) {
 	);
 
 	player.imitation = percentage;
-	player.suspicion = calcularSuspeita(percentage);
 
 	const passou = percentage >= MIN_PERFECTION;
 
 	if (passou) {
 		player.passedRound = true;
+
+		// Quem passou deixa de ser alvo do fazendeiro.
+		player.suspicion = 0;
+
+		if (room.farmer.targetId === player.id) {
+			room.farmer.targetId = null;
+			room.farmer.investigating = false;
+		}
+	} else {
+		player.suspicion = calcularSuspeita(percentage);
 	}
 
 	const eliminado = !passou && player.attemptsLeft <= 0;
@@ -778,6 +753,11 @@ function updateImitation(room, player, percentage) {
 	if (eliminado) {
 		player.dead = true;
 		player.suspicion = 0;
+
+		if (room.farmer.targetId === player.id) {
+			room.farmer.targetId = null;
+			room.farmer.investigating = false;
+		}
 	}
 
 	broadcast(room, {
@@ -846,24 +826,23 @@ function updateImitation(room, player, percentage) {
 function chooseFarmerTarget(room) {
 	const activePlayers = getActivePlayers(room);
 
-	if (activePlayers.length === 0) {
-		room.farmer.targetId = null;
-		room.farmer.investigating = false;
-		return;
-	}
-
 	let bestPlayer = null;
 	let bestScore = -1;
 
 	for (const player of activePlayers) {
+		// Não persegue quem já passou na rodada.
+		if (player.passedRound) continue;
+
 		const suspicion = player.suspicion || 0;
 
-		if (suspicion <= 0) {
-			continue;
-		}
+		if (suspicion <= 0) continue;
 
 		const dist = distance(room.farmer, player);
-		const score = suspicion + Math.max(0, 100 - dist * 2);
+
+		const score = suspicion + Math.max(
+			0,
+			100 - dist * 2
+		);
 
 		if (score > bestScore) {
 			bestScore = score;
@@ -881,21 +860,22 @@ function chooseFarmerTarget(room) {
 }
 
 function updateFarmer(room, delta) {
-	if (room.status !== "playing") {
-		return;
-	}
+	if (room.status !== "playing") return;
 
 	chooseFarmerTarget(room);
 
 	const farmer = room.farmer;
 
-	if (!farmer.targetId) {
-		return;
-	}
+	if (!farmer.targetId) return;
 
 	const target = getRoomPlayer(room, farmer.targetId);
 
-	if (!target || target.dead || target.won) {
+	if (
+		!target ||
+		target.dead ||
+		target.won ||
+		target.passedRound
+	) {
 		farmer.targetId = null;
 		farmer.investigating = false;
 		return;
@@ -906,8 +886,7 @@ function updateFarmer(room, delta) {
 	const dist = Math.sqrt(dx * dx + dy * dy);
 
 	if (dist > 0) {
-		const move = FARMER_SPEED * delta;
-		const amount = Math.min(move, dist);
+		const amount = Math.min(FARMER_SPEED * delta, dist);
 
 		farmer.x += (dx / dist) * amount;
 		farmer.y += (dy / dist) * amount;
@@ -933,7 +912,6 @@ function catchPlayer(room, player) {
 	player.dead = true;
 	player.suspicion = 0;
 
-	// O cliente já espera o evento game_over.
 	send(player.socket, {
 		type: "game_over",
 		reason: "farmer_caught",
@@ -965,10 +943,7 @@ function catchPlayer(room, player) {
 
 	verificarFimDaPartida(room);
 
-	if (
-		room.status === "playing" &&
-		getActivePlayers(room).length > 0
-	) {
+	if (room.status === "playing") {
 		verificarFimDaRodada(room);
 	}
 
@@ -1023,17 +998,9 @@ function updatePlayerPosition(room, player, x, y, height) {
 	const maxVerticalDistance =
 		PLAYER_VERTICAL_SPEED_LIMIT * tempoValidado + 0.75;
 
-	const newDistance = distance(player, { x, y });
+	if (distance(player, { x, y }) > maxDistance) return;
 
-	const diferencaVertical = Math.abs(
-		height - player.lastHeight
-	);
-
-	if (newDistance > maxDistance) {
-		return;
-	}
-
-	if (diferencaVertical > maxVerticalDistance) {
+	if (Math.abs(height - player.lastHeight) > maxVerticalDistance) {
 		return;
 	}
 
@@ -1071,6 +1038,13 @@ function pickupBread(room, player) {
 	room.bread.taken = true;
 	player.won = true;
 
+	player.suspicion = 0;
+
+	if (room.farmer.targetId === player.id) {
+		room.farmer.targetId = null;
+		room.farmer.investigating = false;
+	}
+
 	send(player.socket, {
 		type: "win",
 		id: player.id,
@@ -1091,10 +1065,7 @@ function pickupBread(room, player) {
 
 	verificarFimDaPartida(room);
 
-	if (
-		room.status === "playing" &&
-		getActivePlayers(room).length > 0
-	) {
+	if (room.status === "playing") {
 		verificarFimDaRodada(room);
 	}
 }
@@ -1115,9 +1086,7 @@ function handleChat(room, player, message) {
 
 	message = message.trim().substring(0, MAX_CHAT_LENGTH);
 
-	if (!message) {
-		return;
-	}
+	if (!message) return;
 
 	broadcast(room, {
 		type: "chat",
@@ -1136,23 +1105,17 @@ function handleChat(room, player, message) {
 function leaveRoom(socket, disconnected = false) {
 	const clientData = clients.get(socket);
 
-	if (!clientData) {
-		return;
-	}
+	if (!clientData) return;
 
 	const room = rooms.get(clientData.roomCode);
 
 	clients.delete(socket);
 
-	if (!room) {
-		return;
-	}
+	if (!room) return;
 
 	const player = room.players.get(clientData.playerId);
 
-	if (!player) {
-		return;
-	}
+	if (!player) return;
 
 	room.players.delete(player.id);
 
@@ -1169,23 +1132,20 @@ function leaveRoom(socket, disconnected = false) {
 		room.hostId = nextPlayer ? nextPlayer.id : null;
 	}
 
-	if (room.players.size === 0) {
-		rooms.delete(room.code);
-		return;
-	}
-
 	if (room.farmer.targetId === player.id) {
 		room.farmer.targetId = null;
 		room.farmer.investigating = false;
 	}
 
+	if (room.players.size === 0) {
+		rooms.delete(room.code);
+		return;
+	}
+
 	if (room.status === "playing") {
 		verificarFimDaPartida(room);
 
-		if (
-			room.status === "playing" &&
-			getActivePlayers(room).length > 0
-		) {
+		if (room.status === "playing") {
 			verificarFimDaRodada(room);
 		}
 	}
@@ -1371,9 +1331,7 @@ setInterval(() => {
 	const now = Date.now();
 
 	for (const room of rooms.values()) {
-		if (room.status !== "playing") {
-			continue;
-		}
+		if (room.status !== "playing") continue;
 
 		const delta = Math.min(
 			(now - room.lastTick) / 1000,
@@ -1416,6 +1374,6 @@ server.listen(PORT, "0.0.0.0", () => {
 	console.log("Perfeição mínima:", MIN_PERFECTION + "%");
 	console.log("Início automático: DESATIVADO");
 	console.log("Início manual: botão JOGAR");
-	console.log("Sincronização de posições ativa");
+	console.log("Perseguição server-side ativa");
 	console.log("WebSocket ativo");
 });
