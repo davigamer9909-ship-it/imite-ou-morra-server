@@ -819,7 +819,7 @@ function updateImitation(room, player, percentageRecebida) {
 
     // 50% exatos não aprovam.
     // 51% ou mais aprovam.
-    const passou = percentage > MIN_PERFECTION;
+    const passou = percentage >= MIN_PERFECTION;
     const eliminado = !passou && player.attemptsLeft <= 0;
 
     if (passou) {
