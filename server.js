@@ -27,7 +27,7 @@ const FARMER_VISION_ANGLE = 100;
 const FARMER_CATCH_DISTANCE = 1.6;
 
 const FARMER_GRAVITY = 24.0;
-const FARMER_GROUND_HEIGHT = FARMER_HEIGHT_VALUE();
+const FARMER_GROUND_HEIGHT = 2.409;
 const FARMER_MAX_FALL_SPEED = 35.0;
 
 const BREAD_PICKUP_DISTANCE = 2.0;
@@ -39,11 +39,7 @@ const PLAYER_SPAWN = { x: 0, y: 2.06 };
 const PLAYER_HEIGHT_SPAWN = 2.374;
 
 const FARMER_SPAWN = { x: 4.519, y: -20 };
-const FARMER_HEIGHT = 2.409;
-
-function FARMER_HEIGHT_VALUE() {
-    return 2.409;
-}
+const FARMER_HEIGHT = FARMER_GROUND_HEIGHT;
 
 const MIN_PLAYER_HEIGHT = -10;
 const MAX_PLAYER_HEIGHT = 30;
@@ -80,6 +76,10 @@ const ANIMALS = [
 const rooms = new Map();
 const clients = new Map();
 
+// ==========================================
+// HTTP
+// ==========================================
+
 const server = http.createServer((req, res) => {
     if (req.url === "/" || req.url === "/health") {
         res.writeHead(200, {
@@ -96,6 +96,7 @@ const server = http.createServer((req, res) => {
             max_players: MAX_PLAYERS,
             max_attempts: MAX_ATTEMPTS,
             min_perfection: MIN_PERFECTION,
+            approval_rule: "percentage > 50",
             animals: ANIMALS
         }));
         return;
@@ -201,13 +202,22 @@ function getPublicPlayer(player) {
     };
 }
 
+/*
+ * IMPORTANTE:
+ * x = coordenada horizontal X
+ * y = coordenada horizontal Z
+ * height = altura vertical do personagem
+ *
+ * Esse formato é compatível com o WebSocketClient que
+ * monta Vector3(x, height, y).
+ */
 function getPublicFarmer(room) {
     const farmer = room.farmer;
 
     return {
         x: farmer.x,
-        y: farmer.height,
-        z: farmer.y,
+        y: farmer.y,
+        z: farmer.height,
         height: farmer.height,
         vertical_velocity: farmer.verticalVelocity,
         target_id: farmer.targetId,
@@ -656,7 +666,6 @@ function verificarFimDaRodada(room) {
         return;
     }
 
-    // Todos os jogadores que ainda estão na partida precisam passar.
     if (ativos.every(player => player.passedRound)) {
         iniciarNovaRodada(room);
     }
@@ -741,7 +750,8 @@ function updateImitation(room, player, percentage) {
     player.attemptsLeft = Math.max(0, MAX_ATTEMPTS - player.attemptsUsed);
     player.imitation = percentage;
 
-    const passou = percentage >= MIN_PERFECTION;
+    // REGRA: 50% EXATOS NÃO APROVAM.
+    const passou = percentage > MIN_PERFECTION;
     const eliminado = !passou && player.attemptsLeft <= 0;
 
     if (passou) {
@@ -941,9 +951,10 @@ function moveFarmerTowards(farmer, target, speed, delta) {
 function updateFarmerGravity(farmer, delta) {
     farmer.verticalVelocity -= FARMER_GRAVITY * delta;
 
-    if (farmer.verticalVelocity < -FARMER_MAX_FALL_SPEED) {
-        farmer.verticalVelocity = -FARMER_MAX_FALL_SPEED;
-    }
+    farmer.verticalVelocity = Math.max(
+        farmer.verticalVelocity,
+        -FARMER_MAX_FALL_SPEED
+    );
 
     farmer.height += farmer.verticalVelocity * delta;
 
@@ -1015,7 +1026,6 @@ function catchPlayer(room, player) {
     player.running = false;
     player.jumping = false;
 
-    // Somente o jogador capturado recebe game_over.
     send(player.socket, {
         type: "game_over",
         id: player.id,
@@ -1139,7 +1149,6 @@ function pickupBread(room, player) {
         room.farmer.mode = "walking";
     }
 
-    // Apenas o jogador que pegou o pão recebe WIN.
     send(player.socket, {
         type: "win",
         id: player.id,
@@ -1148,7 +1157,6 @@ function pickupBread(room, player) {
         message: "Você conseguiu pegar o pão!"
     });
 
-    // Os outros recebem apenas a informação de que o pão foi pego.
     broadcast(room, {
         type: "bread_taken",
         id: player.id,
@@ -1464,7 +1472,7 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Porta:", PORT);
     console.log("Jogadores:", MIN_PLAYERS, "até", MAX_PLAYERS);
     console.log("Tentativas:", MAX_ATTEMPTS);
-    console.log("Perfeição mínima:", MIN_PERFECTION + "%");
+    console.log("Perfeição mínima: acima de", MIN_PERFECTION + "%");
     console.log("Animais:", ANIMALS.join(", "));
     console.log("Patrulha do fazendeiro ativada");
     console.log("Gravidade do fazendeiro ativada");
