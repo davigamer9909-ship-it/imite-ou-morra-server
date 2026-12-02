@@ -1,3 +1,4 @@
+
 "use strict";
 
 const http = require("http");
@@ -20,9 +21,14 @@ const PLAYER_VERTICAL_SPEED_LIMIT = 18;
 
 const FARMER_WALK_SPEED = 1.6;
 const FARMER_RUN_SPEED = 5.2;
+const FARMER_RUN_DISTANCE = 8.0;
 const FARMER_VISION_DISTANCE = 14;
 const FARMER_VISION_ANGLE = 100;
 const FARMER_CATCH_DISTANCE = 1.6;
+
+const FARMER_GRAVITY = 24.0;
+const FARMER_GROUND_HEIGHT = FARMER_HEIGHT_VALUE();
+const FARMER_MAX_FALL_SPEED = 35.0;
 
 const BREAD_PICKUP_DISTANCE = 2.0;
 
@@ -31,8 +37,13 @@ const MAP_MAX = 55;
 
 const PLAYER_SPAWN = { x: 0, y: 2.06 };
 const PLAYER_HEIGHT_SPAWN = 2.374;
+
 const FARMER_SPAWN = { x: 4.519, y: -20 };
 const FARMER_HEIGHT = 2.409;
+
+function FARMER_HEIGHT_VALUE() {
+    return 2.409;
+}
 
 const MIN_PLAYER_HEIGHT = -10;
 const MAX_PLAYER_HEIGHT = 30;
@@ -174,6 +185,7 @@ function getPublicPlayer(player) {
         name: player.name,
         x: player.x,
         y: player.y,
+        z: player.height,
         height: player.height,
         moving: player.moving,
         running: player.running,
@@ -190,14 +202,18 @@ function getPublicPlayer(player) {
 }
 
 function getPublicFarmer(room) {
+    const farmer = room.farmer;
+
     return {
-        x: room.farmer.x,
-        y: room.farmer.y,
-        height: FARMER_HEIGHT,
-        target_id: room.farmer.targetId,
-        mode: room.farmer.mode,
-        rotation_y: room.farmer.rotationY,
-        investigating: room.farmer.mode === "chasing"
+        x: farmer.x,
+        y: farmer.height,
+        z: farmer.y,
+        height: farmer.height,
+        vertical_velocity: farmer.verticalVelocity,
+        target_id: farmer.targetId,
+        mode: farmer.mode,
+        rotation_y: farmer.rotationY,
+        investigating: farmer.mode === "chasing"
     };
 }
 
@@ -291,6 +307,8 @@ function createRoomData(code) {
         farmer: {
             x: FARMER_SPAWN.x,
             y: FARMER_SPAWN.y,
+            height: FARMER_HEIGHT,
+            verticalVelocity: 0,
             targetId: null,
             mode: "walking",
             rotationY: 0,
@@ -536,6 +554,8 @@ function startGame(room) {
     Object.assign(room.farmer, {
         x: FARMER_SPAWN.x,
         y: FARMER_SPAWN.y,
+        height: FARMER_HEIGHT,
+        verticalVelocity: 0,
         targetId: null,
         mode: "walking",
         rotationY: 0,
@@ -636,6 +656,7 @@ function verificarFimDaRodada(room) {
         return;
     }
 
+    // Todos os jogadores que ainda estão na partida precisam passar.
     if (ativos.every(player => player.passedRound)) {
         iniciarNovaRodada(room);
     }
@@ -652,6 +673,10 @@ function verificarFimDaPartida(room) {
 
     broadcast(room, {
         type: winners.length > 0 ? "all_players_finished" : "all_players_caught",
+        winners: winners.map(p => ({
+            id: p.id,
+            name: p.name
+        })),
         message: winners.length > 0
             ? "A partida terminou."
             : "Todos os jogadores foram eliminados."
@@ -701,8 +726,10 @@ function updateImitation(room, player, percentage) {
 
     const now = Date.now();
 
-    if (player.lastImitationAt > 0 &&
-        now - player.lastImitationAt < IMITATION_COOLDOWN) {
+    if (
+        player.lastImitationAt > 0 &&
+        now - player.lastImitationAt < IMITATION_COOLDOWN
+    ) {
         reject("Aguarde antes de tentar novamente.");
         return;
     }
@@ -805,7 +832,7 @@ function updateImitation(room, player, percentage) {
 }
 
 // ==========================================
-// VISÃO E MOVIMENTO DO FAZENDEIRO
+// FAZENDEIRO: VISÃO E DIREÇÃO
 // ==========================================
 
 function farmerCanSeePlayer(farmer, player) {
@@ -858,7 +885,6 @@ function chooseFarmerTarget(room) {
     const farmer = room.farmer;
     const activePlayers = getActivePlayers(room);
 
-    // Primeiro: jogadores que fizeram imitações suspeitas.
     let suspiciousTarget = null;
     let bestSuspicion = -1;
 
@@ -876,13 +902,11 @@ function chooseFarmerTarget(room) {
 
     if (suspiciousTarget) return suspiciousTarget;
 
-    // Segundo: jogadores que entraram no campo de visão.
     let visibleTarget = null;
     let nearestDistance = Infinity;
 
     for (const player of activePlayers) {
         if (player.passedRound) continue;
-
         if (!farmerCanSeePlayer(farmer, player)) continue;
 
         const dist = distance(farmer, player);
@@ -914,6 +938,21 @@ function moveFarmerTowards(farmer, target, speed, delta) {
     farmer.y = clamp(farmer.y, MAP_MIN, MAP_MAX);
 }
 
+function updateFarmerGravity(farmer, delta) {
+    farmer.verticalVelocity -= FARMER_GRAVITY * delta;
+
+    if (farmer.verticalVelocity < -FARMER_MAX_FALL_SPEED) {
+        farmer.verticalVelocity = -FARMER_MAX_FALL_SPEED;
+    }
+
+    farmer.height += farmer.verticalVelocity * delta;
+
+    if (farmer.height <= FARMER_GROUND_HEIGHT) {
+        farmer.height = FARMER_GROUND_HEIGHT;
+        farmer.verticalVelocity = 0;
+    }
+}
+
 function updateFarmerPatrol(room, delta) {
     const farmer = room.farmer;
     const point = PATROL_POINTS[farmer.patrolIndex];
@@ -938,16 +977,22 @@ function updateFarmer(room, delta) {
     const farmer = room.farmer;
     const target = chooseFarmerTarget(room);
 
+    updateFarmerGravity(farmer, delta);
+
     if (target) {
         farmer.targetId = target.id;
-        farmer.mode = "chasing";
 
-        moveFarmerTowards(
-            farmer,
-            target,
-            FARMER_RUN_SPEED,
-            delta
-        );
+        const dist = distance(farmer, target);
+
+        farmer.mode = dist <= FARMER_RUN_DISTANCE
+            ? "chasing"
+            : "walking";
+
+        const speed = farmer.mode === "chasing"
+            ? FARMER_RUN_SPEED
+            : FARMER_WALK_SPEED;
+
+        moveFarmerTowards(farmer, target, speed, delta);
 
         if (distance(farmer, target) <= FARMER_CATCH_DISTANCE) {
             catchPlayer(room, target);
@@ -970,12 +1015,13 @@ function catchPlayer(room, player) {
     player.running = false;
     player.jumping = false;
 
+    // Somente o jogador capturado recebe game_over.
     send(player.socket, {
         type: "game_over",
         id: player.id,
         player_id: player.id,
         reason: "farmer_caught",
-        message: "O fazendeiro viu você e conseguiu alcançar você!"
+        message: "O fazendeiro alcançou você!"
     });
 
     broadcast(room, {
@@ -1014,8 +1060,12 @@ function catchPlayer(room, player) {
 function updatePlayerPosition(room, player, x, y, height, animationData = {}) {
     if (room.status !== "playing" || player.dead || player.won) return;
 
-    if (typeof x !== "number" || typeof y !== "number" ||
-        !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (
+        typeof x !== "number" ||
+        typeof y !== "number" ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
+    ) return;
 
     if (typeof height !== "number" || !Number.isFinite(height)) {
         height = player.height;
@@ -1050,8 +1100,10 @@ function updatePlayerPosition(room, player, x, y, height, animationData = {}) {
     player.running = Boolean(animationData.running);
     player.jumping = height > PLAYER_HEIGHT_SPAWN + 0.15;
 
-    if (typeof animationData.rotation_y === "number" &&
-        Number.isFinite(animationData.rotation_y)) {
+    if (
+        typeof animationData.rotation_y === "number" &&
+        Number.isFinite(animationData.rotation_y)
+    ) {
         player.rotationY = animationData.rotation_y;
     }
 
@@ -1059,12 +1111,16 @@ function updatePlayerPosition(room, player, x, y, height, animationData = {}) {
 }
 
 // ==========================================
-// PÃO
+// PEGAR O PÃO
 // ==========================================
 
 function pickupBread(room, player) {
-    if (room.status !== "playing" ||
-        player.dead || player.won || room.bread.taken) return;
+    if (
+        room.status !== "playing" ||
+        player.dead ||
+        player.won ||
+        room.bread.taken
+    ) return;
 
     if (distance(player, room.bread) > BREAD_PICKUP_DISTANCE) {
         sendError(player.socket, "Você está longe demais do pão.");
@@ -1083,6 +1139,7 @@ function pickupBread(room, player) {
         room.farmer.mode = "walking";
     }
 
+    // Apenas o jogador que pegou o pão recebe WIN.
     send(player.socket, {
         type: "win",
         id: player.id,
@@ -1091,6 +1148,7 @@ function pickupBread(room, player) {
         message: "Você conseguiu pegar o pão!"
     });
 
+    // Os outros recebem apenas a informação de que o pão foi pego.
     broadcast(room, {
         type: "bread_taken",
         id: player.id,
@@ -1113,9 +1171,12 @@ function pickupBread(room, player) {
 // ==========================================
 
 function handleChat(room, player, message) {
-    if (room.status !== "playing" ||
-        player.dead || player.won ||
-        typeof message !== "string") return;
+    if (
+        room.status !== "playing" ||
+        player.dead ||
+        player.won ||
+        typeof message !== "string"
+    ) return;
 
     message = message.trim().substring(0, MAX_CHAT_LENGTH);
     if (!message) return;
@@ -1240,8 +1301,10 @@ function handleMessage(socket, data) {
 
         case "move": {
             if (!clientData) return;
+
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
+
             const player = getRoomPlayer(room, clientData.playerId);
             if (!player) return;
 
@@ -1265,20 +1328,26 @@ function handleMessage(socket, data) {
                 sendError(socket, "Você não está em uma sala.");
                 return;
             }
+
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
+
             const player = getRoomPlayer(room, clientData.playerId);
             if (!player) return;
+
             updateImitation(room, player, message.percentage);
             break;
         }
 
         case "pickup_bread": {
             if (!clientData) return;
+
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
+
             const player = getRoomPlayer(room, clientData.playerId);
             if (!player) return;
+
             pickupBread(room, player);
             break;
         }
@@ -1286,10 +1355,13 @@ function handleMessage(socket, data) {
         case "chat":
         case "send_chat": {
             if (!clientData) return;
+
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
+
             const player = getRoomPlayer(room, clientData.playerId);
             if (!player) return;
+
             handleChat(room, player, message.message);
             break;
         }
@@ -1355,12 +1427,18 @@ setInterval(() => {
 
         updateFarmer(room, delta);
 
-        if (now - room.lastPositionBroadcastAt >= POSITION_BROADCAST_INTERVAL) {
+        if (
+            now - room.lastPositionBroadcastAt >=
+            POSITION_BROADCAST_INTERVAL
+        ) {
             room.lastPositionBroadcastAt = now;
             broadcastPositions(room);
         }
 
-        if (now - room.lastStateBroadcastAt >= STATE_BROADCAST_INTERVAL) {
+        if (
+            now - room.lastStateBroadcastAt >=
+            STATE_BROADCAST_INTERVAL
+        ) {
             room.lastStateBroadcastAt = now;
             sendRoomState(room);
         }
@@ -1389,8 +1467,9 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Perfeição mínima:", MIN_PERFECTION + "%");
     console.log("Animais:", ANIMALS.join(", "));
     console.log("Patrulha do fazendeiro ativada");
-    console.log("Visão e perseguição ativadas");
+    console.log("Gravidade do fazendeiro ativada");
+    console.log("Perseguição e corrida ativadas");
     console.log("Rodadas automáticas ativadas");
-    console.log("Pão e chat ativados");
+    console.log("Vitória individual pelo pão ativada");
     console.log("WebSocket ativo");
 });
