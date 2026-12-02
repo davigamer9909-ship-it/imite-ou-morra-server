@@ -1,20 +1,14 @@
-
 "use strict";
 
 const http = require("http");
 const WebSocket = require("ws");
 const crypto = require("crypto");
 
-// ==========================================
-// CONFIGURAÇÕES
-// ==========================================
-
 const PORT = Number(process.env.PORT) || 10000;
 
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 5;
 const ROOM_CODE_LENGTH = 5;
-
 const TICK_RATE = 100;
 
 const MAX_ATTEMPTS = 5;
@@ -45,10 +39,6 @@ const MAX_CHAT_LENGTH = 240;
 const POSITION_BROADCAST_INTERVAL = 100;
 const STATE_BROADCAST_INTERVAL = 500;
 
-// ==========================================
-// ESCONDERIJOS DO PÃO
-// ==========================================
-
 const BREAD_HIDEOUTS = [
     { id: "celeiro", name: "Celeiro", x: 10, y: -15 },
     { id: "curral", name: "Curral", x: -25, y: -20 },
@@ -56,33 +46,18 @@ const BREAD_HIDEOUTS = [
     { id: "arvore", name: "Atrás de uma árvore", x: -35, y: 30 }
 ];
 
-// ==========================================
-// ANIMAIS
-// ==========================================
-
+// Somente animais com áudio disponível no projeto.
 const ANIMALS = [
     "vaca",
     "galinha",
     "cachorro",
-    "gato",
     "porco",
     "ovelha",
-    "cavalo",
-    "pato",
-    "galo",
-    "cabrito"
+    "cavalo"
 ];
-
-// ==========================================
-// DADOS
-// ==========================================
 
 const rooms = new Map();
 const clients = new Map();
-
-// ==========================================
-// HTTP
-// ==========================================
 
 const server = http.createServer((req, res) => {
     if (req.url === "/" || req.url === "/health") {
@@ -100,6 +75,7 @@ const server = http.createServer((req, res) => {
             max_players: MAX_PLAYERS,
             max_attempts: MAX_ATTEMPTS,
             min_perfection: MIN_PERFECTION,
+            animals: ANIMALS,
             bread_hideouts: BREAD_HIDEOUTS.length
         }));
 
@@ -115,10 +91,6 @@ const wss = new WebSocket.Server({
     maxPayload: MAX_MESSAGE_LENGTH
 });
 
-// ==========================================
-// FUNÇÕES BÁSICAS
-// ==========================================
-
 function createId() {
     return crypto.randomUUID();
 }
@@ -129,7 +101,6 @@ function randomItem(array) {
 
 function createRoomCode() {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
     let code;
 
     do {
@@ -150,22 +121,14 @@ function clamp(value, min, max) {
 function distance(a, b) {
     const dx = a.x - b.x;
     const dy = a.y - b.y;
-
     return Math.sqrt(dx * dx + dy * dy);
 }
 
 function sanitizeName(name) {
-    if (typeof name !== "string") {
-        return "Jogador";
-    }
+    if (typeof name !== "string") return "Jogador";
 
     name = name.trim();
-
-    if (!name) {
-        return "Jogador";
-    }
-
-    return name.substring(0, 20);
+    return name ? name.substring(0, 20) : "Jogador";
 }
 
 function send(socket, data) {
@@ -183,10 +146,7 @@ function send(socket, data) {
 }
 
 function sendError(socket, message) {
-    send(socket, {
-        type: "error",
-        message
-    });
+    send(socket, { type: "error", message });
 }
 
 function broadcast(room, data) {
@@ -195,9 +155,7 @@ function broadcast(room, data) {
     const message = JSON.stringify(data);
 
     for (const player of room.players.values()) {
-        if (player.socket.readyState !== WebSocket.OPEN) {
-            continue;
-        }
+        if (player.socket.readyState !== WebSocket.OPEN) continue;
 
         try {
             player.socket.send(message);
@@ -226,6 +184,11 @@ function getPublicPlayer(player) {
         x: player.x,
         y: player.y,
         height: player.height,
+
+        moving: player.moving,
+        running: player.running,
+        jumping: player.jumping,
+        rotation_y: player.rotationY,
 
         dead: player.dead,
         won: player.won,
@@ -286,9 +249,7 @@ function getRoomState(room) {
         status: room.status,
         host_id: room.hostId,
 
-        players: Array.from(room.players.values()).map(
-            getPublicPlayer
-        ),
+        players: Array.from(room.players.values()).map(getPublicPlayer),
 
         farmer: {
             x: room.farmer.x,
@@ -298,10 +259,8 @@ function getRoomState(room) {
         },
 
         bread: getPublicBread(room),
-
         current_animal: room.currentAnimal,
         round: room.round,
-
         active_players: getActivePlayers(room).length
     };
 }
@@ -318,9 +277,7 @@ function broadcastPositions(room) {
 
     broadcast(room, {
         type: "positions_updated",
-        players: Array.from(room.players.values()).map(
-            getPublicPlayer
-        )
+        players: Array.from(room.players.values()).map(getPublicPlayer)
     });
 
     broadcast(room, {
@@ -340,7 +297,6 @@ function createRoomData(code) {
     return {
         code,
         status: "waiting",
-
         players: new Map(),
         hostId: null,
 
@@ -419,12 +375,16 @@ function addPlayer(room, socket, playerName) {
         lastY: PLAYER_SPAWN.y,
         lastHeight: PLAYER_HEIGHT_SPAWN,
 
+        moving: false,
+        running: false,
+        jumping: false,
+        rotationY: 0,
+
         imitation: 0,
         suspicion: 0,
 
         attemptsLeft: MAX_ATTEMPTS,
         attemptsUsed: 0,
-
         passedRound: false,
 
         dead: false,
@@ -436,9 +396,7 @@ function addPlayer(room, socket, playerName) {
 
     room.players.set(id, player);
 
-    if (!room.hostId) {
-        room.hostId = id;
-    }
+    if (!room.hostId) room.hostId = id;
 
     clients.set(socket, {
         roomCode: room.code,
@@ -483,7 +441,6 @@ function joinRoom(socket, code, playerName) {
     }
 
     const player = addPlayer(room, socket, playerName);
-
     if (!player) return;
 
     send(socket, {
@@ -511,12 +468,7 @@ function quickRoom(socket, playerName) {
     }
 
     if (selectedRoom) {
-        const player = addPlayer(
-            selectedRoom,
-            socket,
-            playerName
-        );
-
+        const player = addPlayer(selectedRoom, socket, playerName);
         if (!player) return;
 
         send(socket, {
@@ -545,14 +497,12 @@ function requestStartGame(socket, clientData) {
     }
 
     const room = rooms.get(clientData.roomCode);
-
     if (!room) {
         sendError(socket, "Sala não encontrada.");
         return;
     }
 
     const player = getRoomPlayer(room, clientData.playerId);
-
     if (!player) {
         sendError(socket, "Jogador não encontrado.");
         return;
@@ -616,6 +566,11 @@ function startGame(room) {
         player.lastY = player.y;
         player.lastHeight = player.height;
 
+        player.moving = false;
+        player.running = false;
+        player.jumping = false;
+        player.rotationY = 0;
+
         player.lastMoveAt = Date.now();
         player.lastImitationAt = 0;
     }
@@ -625,7 +580,6 @@ function startGame(room) {
     room.lastStateBroadcastAt = 0;
 
     iniciarNovaRodada(room, true);
-
     return true;
 }
 
@@ -642,14 +596,10 @@ function resetRoundPlayers(room) {
 
         player.attemptsLeft = MAX_ATTEMPTS;
         player.attemptsUsed = 0;
-
         player.passedRound = false;
+
         player.lastImitationAt = 0;
     }
-}
-
-function sortearAnimal() {
-    return randomItem(ANIMALS);
 }
 
 function iniciarNovaRodada(room, primeiraRodada = false) {
@@ -662,7 +612,8 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 
     room.round++;
     resetRoundPlayers(room);
-    room.currentAnimal = sortearAnimal();
+
+    room.currentAnimal = randomItem(ANIMALS);
 
     if (primeiraRodada) {
         broadcast(room, {
@@ -835,26 +786,19 @@ function updateImitation(room, player, percentage) {
 
     const resultado = {
         type: "imitation_attempt_result",
-
         id: player.id,
         player_id: player.id,
         player_name: player.name,
-
         percentage,
-
         attempts_used: player.attemptsUsed,
         attempts_left: player.attemptsLeft,
-
         passed: passou,
         eliminated,
-
         round: room.round
     };
 
-    // Envia o resultado primeiro ao próprio jogador.
     send(player.socket, resultado);
 
-    // Envia o resultado aos outros jogadores.
     broadcast(room, {
         type: "imitation_updated",
         id: player.id,
@@ -919,15 +863,10 @@ function chooseFarmerTarget(room) {
         if (player.passedRound) continue;
 
         const suspicion = player.suspicion || 0;
-
         if (suspicion <= 0) continue;
 
         const dist = distance(room.farmer, player);
-
-        const score = suspicion + Math.max(
-            0,
-            100 - dist * 2
-        );
+        const score = suspicion + Math.max(0, 100 - dist * 2);
 
         if (score > bestScore) {
             bestScore = score;
@@ -950,7 +889,6 @@ function updateFarmer(room, delta) {
     chooseFarmerTarget(room);
 
     const farmer = room.farmer;
-
     if (!farmer.targetId) return;
 
     const target = getRoomPlayer(room, farmer.targetId);
@@ -968,12 +906,10 @@ function updateFarmer(room, delta) {
 
     const dx = target.x - farmer.x;
     const dy = target.y - farmer.y;
-
     const dist = Math.sqrt(dx * dx + dy * dy);
 
     if (dist > 0) {
         const amount = Math.min(FARMER_SPEED * delta, dist);
-
         farmer.x += (dx / dist) * amount;
         farmer.y += (dy / dist) * amount;
     }
@@ -1035,10 +971,17 @@ function catchPlayer(room, player) {
 }
 
 // ==========================================
-// MOVIMENTO
+// MOVIMENTO E ANIMAÇÕES
 // ==========================================
 
-function updatePlayerPosition(room, player, x, y, height) {
+function updatePlayerPosition(
+    room,
+    player,
+    x,
+    y,
+    height,
+    animationData
+) {
     if (
         room.status !== "playing" ||
         player.dead ||
@@ -1096,6 +1039,16 @@ function updatePlayerPosition(room, player, x, y, height) {
 
     player.lastHeight = height;
     player.height = height;
+
+    player.moving = Boolean(animationData.moving);
+    player.running = Boolean(animationData.running);
+
+    // A altura real é a referência principal para saber se está pulando.
+    player.jumping = height > PLAYER_HEIGHT_SPAWN + 0.15;
+
+    if (typeof animationData.rotation_y === "number") {
+        player.rotationY = animationData.rotation_y;
+    }
 
     player.lastMoveAt = now;
 }
@@ -1171,7 +1124,6 @@ function handleChat(room, player, message) {
     }
 
     message = message.trim().substring(0, MAX_CHAT_LENGTH);
-
     if (!message) return;
 
     broadcast(room, {
@@ -1190,17 +1142,14 @@ function handleChat(room, player, message) {
 
 function leaveRoom(socket, disconnected = false) {
     const clientData = clients.get(socket);
-
     if (!clientData) return;
 
     const room = rooms.get(clientData.roomCode);
-
     clients.delete(socket);
 
     if (!room) return;
 
     const player = room.players.get(clientData.playerId);
-
     if (!player) return;
 
     room.players.delete(player.id);
@@ -1268,10 +1217,7 @@ function handleMessage(socket, data) {
                 return;
             }
 
-            createRoom(
-                socket,
-                message.name || message.player_name
-            );
+            createRoom(socket, message.name || message.player_name);
             break;
 
         case "join_room":
@@ -1294,10 +1240,7 @@ function handleMessage(socket, data) {
                 return;
             }
 
-            quickRoom(
-                socket,
-                message.name || message.player_name
-            );
+            quickRoom(socket, message.name || message.player_name);
             break;
 
         case "start_game":
@@ -1318,7 +1261,12 @@ function handleMessage(socket, data) {
                 player,
                 message.x,
                 message.y,
-                message.height
+                message.height,
+                {
+                    moving: message.moving,
+                    running: message.running,
+                    rotation_y: message.rotation_y
+                }
             );
             break;
         }
@@ -1403,11 +1351,7 @@ wss.on("connection", socket => {
             handleMessage(socket, data);
         } catch (error) {
             console.error("Erro ao processar mensagem:", error.message);
-
-            sendError(
-                socket,
-                "Erro interno ao processar a mensagem."
-            );
+            sendError(socket, "Erro interno ao processar a mensagem.");
         }
     });
 
@@ -1458,10 +1402,6 @@ setInterval(() => {
     }
 }, TICK_RATE);
 
-// ==========================================
-// ERROS DO SERVIDOR
-// ==========================================
-
 server.on("error", error => {
     console.error("Erro HTTP:", error.message);
 });
@@ -1469,10 +1409,6 @@ server.on("error", error => {
 wss.on("error", error => {
     console.error("Erro geral WebSocket:", error.message);
 });
-
-// ==========================================
-// INICIALIZAÇÃO
-// ==========================================
 
 server.listen(PORT, "0.0.0.0", () => {
     console.log("==================================");
@@ -1482,10 +1418,10 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Jogadores:", MIN_PLAYERS, "até", MAX_PLAYERS);
     console.log("Tentativas:", MAX_ATTEMPTS);
     console.log("Perfeição mínima:", MIN_PERFECTION + "%");
-    console.log("Início automático: DESATIVADO");
-    console.log("Início manual: botão JOGAR");
+    console.log("Animais:", ANIMALS.join(", "));
+    console.log("Movimento, pulo e animações sincronizados");
+    console.log("Rodadas automáticas ativadas");
     console.log("Perseguição server-side ativa");
     console.log("Pão com esconderijo aleatório ativo");
-    console.log("Esconderijos:", BREAD_HIDEOUTS.length);
     console.log("WebSocket ativo");
 });
