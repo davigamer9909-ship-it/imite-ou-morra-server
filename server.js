@@ -27,8 +27,6 @@ const FARMER_VISION_ANGLE = 100;
 const FARMER_CATCH_DISTANCE = 1.6;
 
 const FARMER_GROUND_HEIGHT = 2.409;
-
-// Distância máxima para pegar o pão automaticamente.
 const BREAD_PICKUP_DISTANCE = 3.0;
 
 const MAP_MIN = -55;
@@ -106,6 +104,8 @@ const server = http.createServer((req, res) => {
             round_advances_when_all_audio_finished: true,
             bread_auto_pickup: true,
             bread_pickup_distance: BREAD_PICKUP_DISTANCE,
+            rematch_enabled: true,
+            lobby_chat_enabled: true,
             animals: ANIMALS
         }));
 
@@ -230,17 +230,6 @@ function getPublicPlayer(player) {
         audio_finished: player.audioFinished
     };
 }
-
-/*
- * COORDENADAS DO FAZENDEIRO:
- *
- * x = X horizontal do mundo Godot
- * y = Z horizontal do mundo Godot
- * height = Y vertical do mundo Godot
- *
- * O cliente deve montar:
- * Vector3(x, height, y)
- */
 
 function getPublicFarmer(room) {
     const farmer = room.farmer;
@@ -601,7 +590,7 @@ function requestStartGame(socket, clientData) {
     }
 
     if (room.status !== "waiting") {
-        sendError(socket, "A partida já foi iniciada.");
+        sendError(socket, "A sala ainda não está pronta para outra partida.");
         return;
     }
 
@@ -647,8 +636,6 @@ function startGame(room) {
         directionY: -1
     });
 
-    sortearNovoPao(room);
-
     for (const player of room.players.values()) {
         player.dead = false;
         player.won = false;
@@ -683,7 +670,10 @@ function startGame(room) {
     room.lastPositionBroadcastAt = 0;
     room.lastStateBroadcastAt = 0;
 
+    sortearNovoPao(room);
     iniciarNovaRodada(room, true);
+
+    console.log(`[PARTIDA] Sala ${room.code} iniciou uma nova partida.`);
 
     return true;
 }
@@ -745,6 +735,7 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
     return true;
 }
 
+
 /*
  * A rodada não exige que todos sejam aprovados.
  *
@@ -775,6 +766,11 @@ function verificarFimDaRodada(room) {
     }
 }
 
+
+// ==========================================
+// FINALIZAR PARTIDA E LIBERAR REINÍCIO
+// ==========================================
+
 function verificarFimDaPartida(room) {
     if (room.status !== "playing") return;
 
@@ -782,28 +778,107 @@ function verificarFimDaPartida(room) {
         return;
     }
 
-    room.status = "finished";
-
-    const winners = Array.from(room.players.values()).filter(
-        player => player.won
-    );
-
-    broadcast(room, {
-        type: winners.length > 0
-            ? "all_players_finished"
-            : "all_players_caught",
-
-        winners: winners.map(player => ({
+    // Guardar os vencedores antes de limpar os estados.
+    const winners = Array.from(room.players.values())
+        .filter(player => player.won)
+        .map(player => ({
             id: player.id,
             name: player.name
-        })),
+        }));
 
-        message: winners.length > 0
-            ? "A partida terminou."
-            : "Todos os jogadores foram eliminados."
+    const todosForamCapturados = winners.length === 0;
+
+    console.log(
+        `[PARTIDA] Sala ${room.code}: partida finalizada.`
+    );
+
+    // Avisar os clientes antes de preparar a próxima partida.
+    broadcast(room, {
+        type: todosForamCapturados
+            ? "all_players_caught"
+            : "all_players_finished",
+
+        winners,
+
+        message: todosForamCapturados
+            ? "Todos foram capturados."
+            : "A partida terminou!",
+
+        can_restart: true
     });
 
+    // A sala volta ao lobby sem remover os jogadores.
+    room.status = "waiting";
+
+    // Reiniciar o fazendeiro.
+    Object.assign(room.farmer, {
+        x: FARMER_SPAWN.x,
+        y: FARMER_SPAWN.y,
+        height: FARMER_HEIGHT,
+        verticalVelocity: 0,
+
+        targetId: null,
+        mode: "walking",
+        rotationY: 0,
+
+        patrolIndex: 0,
+        directionX: 0,
+        directionY: -1
+    });
+
+    // Limpar o pão da partida anterior.
+    room.bread = {
+        x: 0,
+        y: 0,
+        hideout: "",
+        hideout_name: "",
+        taken: false
+    };
+
+    room.currentAnimal = "";
+    room.round = 0;
+
+    // Restaurar os jogadores para o estado de lobby.
+    for (const player of room.players.values()) {
+        player.dead = false;
+        player.won = false;
+
+        player.imitation = 0;
+        player.suspicion = 0;
+
+        player.attemptsLeft = MAX_ATTEMPTS;
+        player.attemptsUsed = 0;
+
+        player.passedRound = false;
+        player.audioFinished = false;
+
+        player.moving = false;
+        player.running = false;
+        player.jumping = false;
+
+        player.x = PLAYER_SPAWN.x;
+        player.y = PLAYER_SPAWN.y;
+        player.height = PLAYER_HEIGHT_SPAWN;
+
+        player.lastX = player.x;
+        player.lastY = player.y;
+        player.lastHeight = player.height;
+
+        player.rotationY = 0;
+        player.lastMoveAt = Date.now();
+        player.lastImitationAt = 0;
+    }
+
+    room.lastTick = Date.now();
+    room.lastPositionBroadcastAt = 0;
+    room.lastStateBroadcastAt = 0;
+
+    // Informa a todos que a sala está novamente esperando.
     sendRoomState(room);
+
+    console.log(
+        `[SALA] ${room.code} voltou para WAITING. Pode iniciar novamente!`
+    );
 }
 
 
@@ -968,10 +1043,8 @@ function updateImitation(room, player, percentageRecebida) {
     if (passou) {
         broadcast(room, {
             type: "player_passed_round",
-
             id: player.id,
             player_id: player.id,
-
             round: room.round,
             percentage
         });
@@ -1422,11 +1495,7 @@ function updatePlayerPosition(
 
     player.lastMoveAt = now;
 
-    // COLETA AUTOMÁTICA DO PÃO:
-    // Verifica a nova posição do jogador depois de atualizar
-    // suas coordenadas no servidor.
-    //
-    // Não precisa apertar botão nem enviar pickup_bread.
+    // Coleta automática do pão.
     if (
         room.bread &&
         !room.bread.taken &&
@@ -1466,8 +1535,6 @@ function pickupBread(room, player) {
         return;
     }
 
-    // Marca primeiro como pego para impedir
-    // que dois jogadores ganhem o mesmo pão.
     room.bread.taken = true;
 
     player.won = true;
@@ -1522,8 +1589,11 @@ function pickupBread(room, player) {
 // ==========================================
 
 function handleChat(room, player, message) {
+    // O chat funciona tanto durante a partida
+    // quanto no lobby, enquanto o jogador estiver na sala.
     if (
-        room.status !== "playing" ||
+        !room ||
+        !player ||
         player.dead ||
         player.won ||
         typeof message !== "string"
@@ -1735,8 +1805,6 @@ function handleMessage(socket, data) {
             break;
         }
 
-        // Continua aceitando coleta manual caso algum
-        // cliente antigo ainda envie essa mensagem.
         case "pickup_bread": {
             if (!clientData) return;
 
@@ -1942,7 +2010,8 @@ server.listen(PORT, "0.0.0.0", () => {
         BREAD_PICKUP_DISTANCE,
         "metros"
     );
-    console.log("Normalização de pontuação ativada");
 
+    console.log("Reinício da partida na mesma sala ativado");
+    console.log("Chat no lobby ativado");
     console.log("WebSocket ativo");
 });
