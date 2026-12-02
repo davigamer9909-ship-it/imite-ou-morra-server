@@ -27,7 +27,9 @@ const FARMER_VISION_ANGLE = 100;
 const FARMER_CATCH_DISTANCE = 1.6;
 
 const FARMER_GROUND_HEIGHT = 2.409;
-const BREAD_PICKUP_DISTANCE = 2.0;
+
+// Distância máxima para pegar o pão automaticamente.
+const BREAD_PICKUP_DISTANCE = 3.0;
 
 const MAP_MIN = -55;
 const MAP_MAX = 55;
@@ -102,6 +104,8 @@ const server = http.createServer((req, res) => {
             failed_imitation_eliminates: false,
             failed_players_can_win: true,
             round_advances_when_all_audio_finished: true,
+            bread_auto_pickup: true,
+            bread_pickup_distance: BREAD_PICKUP_DISTANCE,
             animals: ANIMALS
         }));
 
@@ -441,10 +445,7 @@ function addPlayer(room, socket, playerName) {
         attemptsLeft: MAX_ATTEMPTS,
         attemptsUsed: 0,
 
-        // Passou = fazendeiro não persegue nesta rodada.
         passedRound: false,
-
-        // Terminou o áudio = já passou ou gastou as 5 tentativas.
         audioFinished: false,
 
         dead: false,
@@ -891,7 +892,6 @@ function updateImitation(room, player, percentageRecebida) {
         return;
     }
 
-    // Registra uma tentativa válida.
     player.lastImitationAt = now;
 
     player.attemptsUsed++;
@@ -906,7 +906,6 @@ function updateImitation(room, player, percentageRecebida) {
     const passou = percentage >= MIN_PERFECTION;
 
     if (passou) {
-        // Aprovado: o fazendeiro deixa de perseguir.
         player.passedRound = true;
         player.audioFinished = true;
         player.suspicion = 0;
@@ -916,12 +915,9 @@ function updateImitation(room, player, percentageRecebida) {
             room.farmer.mode = "walking";
         }
     } else {
-        // Reprovado: continua vivo, mas vira alvo.
         player.passedRound = false;
         player.suspicion = calcularSuspeita(percentage);
 
-        // Se gastou as cinco tentativas, terminou o áudio.
-        // Não é eliminado por isso.
         if (player.attemptsLeft <= 0) {
             player.audioFinished = true;
         }
@@ -931,7 +927,6 @@ function updateImitation(room, player, percentageRecebida) {
         `[IMITAÇÃO] ${player.name}: ${percentage}% | passou=${passou} | terminou=${player.audioFinished} | tentativas=${player.attemptsUsed}/${MAX_ATTEMPTS}`
     );
 
-    // Resultado individual.
     send(player.socket, {
         type: "imitation_attempt_result",
 
@@ -952,7 +947,6 @@ function updateImitation(room, player, percentageRecebida) {
         round: room.round
     });
 
-    // Atualiza todos os jogadores.
     broadcast(room, {
         type: "imitation_updated",
 
@@ -1427,6 +1421,21 @@ function updatePlayerPosition(
     }
 
     player.lastMoveAt = now;
+
+    // COLETA AUTOMÁTICA DO PÃO:
+    // Verifica a nova posição do jogador depois de atualizar
+    // suas coordenadas no servidor.
+    //
+    // Não precisa apertar botão nem enviar pickup_bread.
+    if (
+        room.bread &&
+        !room.bread.taken &&
+        !player.dead &&
+        !player.won &&
+        distance(player, room.bread) <= BREAD_PICKUP_DISTANCE
+    ) {
+        pickupBread(room, player);
+    }
 }
 
 
@@ -1439,6 +1448,7 @@ function pickupBread(room, player) {
         room.status !== "playing" ||
         player.dead ||
         player.won ||
+        !room.bread ||
         room.bread.taken
     ) {
         return;
@@ -1456,6 +1466,8 @@ function pickupBread(room, player) {
         return;
     }
 
+    // Marca primeiro como pego para impedir
+    // que dois jogadores ganhem o mesmo pão.
     room.bread.taken = true;
 
     player.won = true;
@@ -1469,6 +1481,10 @@ function pickupBread(room, player) {
         room.farmer.targetId = null;
         room.farmer.mode = "walking";
     }
+
+    console.log(
+        `[PÃO] ${player.name} pegou o pão na sala ${room.code} e venceu!`
+    );
 
     send(player.socket, {
         type: "win",
@@ -1719,6 +1735,8 @@ function handleMessage(socket, data) {
             break;
         }
 
+        // Continua aceitando coleta manual caso algum
+        // cliente antigo ainda envie essa mensagem.
         case "pickup_bread": {
             if (!clientData) return;
 
@@ -1918,6 +1936,12 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Patrulha do fazendeiro ativada");
     console.log("Rodadas automáticas ativadas");
     console.log("Vitória individual pelo pão ativada");
+    console.log("Coleta automática do pão ativada");
+    console.log(
+        "Distância para pegar o pão:",
+        BREAD_PICKUP_DISTANCE,
+        "metros"
+    );
     console.log("Normalização de pontuação ativada");
 
     console.log("WebSocket ativo");
