@@ -5,11 +5,11 @@ const http = require("http");
 const WebSocket = require("ws");
 const crypto = require("crypto");
 
-const PORT = Number(process.env.PORT) || 10000;
-
 // ==========================================
 // CONFIGURAÇÕES
 // ==========================================
+
+const PORT = Number(process.env.PORT) || 10000;
 
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 5;
@@ -49,38 +49,11 @@ const STATE_BROADCAST_INTERVAL = 500;
 // ESCONDERIJOS DO PÃO
 // ==========================================
 
-// IMPORTANTE:
-// x = eixo X do Godot
-// y = eixo Z do Godot
-//
-// Ajuste estas posições para os locais reais
-// do seu mapa de fazenda.
-
 const BREAD_HIDEOUTS = [
-    {
-        id: "celeiro",
-        name: "Celeiro",
-        x: 10,
-        y: -15
-    },
-    {
-        id: "curral",
-        name: "Curral",
-        x: -25,
-        y: -20
-    },
-    {
-        id: "terreno",
-        name: "Terreno",
-        x: 25,
-        y: 25
-    },
-    {
-        id: "arvore",
-        name: "Atrás de uma árvore",
-        x: -35,
-        y: 30
-    }
+    { id: "celeiro", name: "Celeiro", x: 10, y: -15 },
+    { id: "curral", name: "Curral", x: -25, y: -20 },
+    { id: "terreno", name: "Terreno", x: 25, y: 25 },
+    { id: "arvore", name: "Atrás de uma árvore", x: -35, y: 30 }
 ];
 
 // ==========================================
@@ -125,6 +98,8 @@ const server = http.createServer((req, res) => {
             rooms: rooms.size,
             min_players: MIN_PLAYERS,
             max_players: MAX_PLAYERS,
+            max_attempts: MAX_ATTEMPTS,
+            min_perfection: MIN_PERFECTION,
             bread_hideouts: BREAD_HIDEOUTS.length
         }));
 
@@ -195,13 +170,15 @@ function sanitizeName(name) {
 
 function send(socket, data) {
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-        return;
+        return false;
     }
 
     try {
         socket.send(JSON.stringify(data));
+        return true;
     } catch (error) {
         console.error("Erro ao enviar:", error.message);
+        return false;
     }
 }
 
@@ -213,6 +190,8 @@ function sendError(socket, message) {
 }
 
 function broadcast(room, data) {
+    if (!room) return;
+
     const message = JSON.stringify(data);
 
     for (const player of room.players.values()) {
@@ -262,7 +241,7 @@ function getPublicPlayer(player) {
 }
 
 // ==========================================
-// PÃO E ESCONDERIJOS
+// PÃO
 // ==========================================
 
 function sortearEsconderijoPao() {
@@ -295,16 +274,6 @@ function sortearNovoPao(room) {
         bread: getPublicBread(room),
         message: "O pão foi escondido em algum lugar da fazenda!"
     });
-
-    console.log(
-        "Pão escondido:",
-        room.bread.hideout_name,
-        "na sala",
-        room.code,
-        "posição:",
-        room.bread.x,
-        room.bread.y
-    );
 }
 
 // ==========================================
@@ -345,9 +314,7 @@ function sendRoomState(room) {
 }
 
 function broadcastPositions(room) {
-    if (room.status !== "playing") {
-        return;
-    }
+    if (room.status !== "playing") return;
 
     broadcast(room, {
         type: "positions_updated",
@@ -628,7 +595,6 @@ function startGame(room) {
     room.farmer.targetId = null;
     room.farmer.investigating = false;
 
-    // Sorteia o esconderijo somente uma vez por partida.
     sortearNovoPao(room);
 
     for (const player of room.players.values()) {
@@ -659,8 +625,6 @@ function startGame(room) {
     room.lastStateBroadcastAt = 0;
 
     iniciarNovaRodada(room, true);
-
-    console.log("Partida iniciada:", room.code);
 
     return true;
 }
@@ -724,15 +688,6 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 
     sendRoomState(room);
     broadcastPositions(room);
-
-    console.log(
-        "Sala",
-        room.code,
-        "- Rodada",
-        room.round,
-        "- Animal:",
-        room.currentAnimal
-    );
 }
 
 function verificarFimDaRodada(room) {
@@ -793,11 +748,26 @@ function updateImitation(room, player, percentage) {
         player.dead ||
         player.won
     ) {
+        send(player.socket, {
+            type: "imitation_rejected",
+            message: "A partida não está ativa."
+        });
         return;
     }
 
     if (player.passedRound) {
-        sendError(player.socket, "Você já passou nesta rodada.");
+        send(player.socket, {
+            type: "imitation_rejected",
+            message: "Você já passou nesta rodada."
+        });
+        return;
+    }
+
+    if (player.attemptsLeft <= 0) {
+        send(player.socket, {
+            type: "imitation_rejected",
+            message: "Você não tem mais tentativas."
+        });
         return;
     }
 
@@ -805,14 +775,23 @@ function updateImitation(room, player, percentage) {
         typeof percentage !== "number" ||
         !Number.isFinite(percentage)
     ) {
-        sendError(player.socket, "Porcentagem inválida.");
+        send(player.socket, {
+            type: "imitation_rejected",
+            message: "Porcentagem inválida."
+        });
         return;
     }
 
     const now = Date.now();
 
-    if (now - player.lastImitationAt < IMITATION_COOLDOWN) {
-        sendError(player.socket, "Aguarde antes de tentar novamente.");
+    if (
+        player.lastImitationAt > 0 &&
+        now - player.lastImitationAt < IMITATION_COOLDOWN
+    ) {
+        send(player.socket, {
+            type: "imitation_rejected",
+            message: "Aguarde antes de tentar novamente."
+        });
         return;
     }
 
@@ -854,25 +833,38 @@ function updateImitation(room, player, percentage) {
         }
     }
 
-    broadcast(room, {
+    const resultado = {
         type: "imitation_attempt_result",
+
         id: player.id,
         player_id: player.id,
         player_name: player.name,
+
         percentage,
+
         attempts_used: player.attemptsUsed,
         attempts_left: player.attemptsLeft,
+
         passed: passou,
         eliminated,
-        round: room.round
-    });
 
+        round: room.round
+    };
+
+    // Envia o resultado primeiro ao próprio jogador.
+    send(player.socket, resultado);
+
+    // Envia o resultado aos outros jogadores.
     broadcast(room, {
         type: "imitation_updated",
         id: player.id,
         player_id: player.id,
+        player_name: player.name,
         percentage,
-        suspicion: player.suspicion
+        suspicion: player.suspicion,
+        passed: passou,
+        eliminated,
+        round: room.round
     });
 
     if (passou) {
@@ -1040,12 +1032,10 @@ function catchPlayer(room, player) {
     if (room.status === "playing") {
         verificarFimDaRodada(room);
     }
-
-    console.log(player.name, "foi capturado na sala", room.code);
 }
 
 // ==========================================
-// MOVIMENTO DOS JOGADORES
+// MOVIMENTO
 // ==========================================
 
 function updatePlayerPosition(room, player, x, y, height) {
@@ -1164,12 +1154,6 @@ function pickupBread(room, player) {
     if (room.status === "playing") {
         verificarFimDaRodada(room);
     }
-
-    console.log(
-        player.name,
-        "pegou o pão na sala",
-        room.code
-    );
 }
 
 // ==========================================
@@ -1340,7 +1324,10 @@ function handleMessage(socket, data) {
         }
 
         case "imitation_result": {
-            if (!clientData) return;
+            if (!clientData) {
+                sendError(socket, "Você não está em uma sala.");
+                return;
+            }
 
             const room = rooms.get(clientData.roomCode);
             if (!room) return;
@@ -1412,7 +1399,16 @@ wss.on("connection", socket => {
             return;
         }
 
-        handleMessage(socket, data);
+        try {
+            handleMessage(socket, data);
+        } catch (error) {
+            console.error("Erro ao processar mensagem:", error.message);
+
+            sendError(
+                socket,
+                "Erro interno ao processar a mensagem."
+            );
+        }
     });
 
     socket.on("close", () => {
@@ -1461,6 +1457,18 @@ setInterval(() => {
         }
     }
 }, TICK_RATE);
+
+// ==========================================
+// ERROS DO SERVIDOR
+// ==========================================
+
+server.on("error", error => {
+    console.error("Erro HTTP:", error.message);
+});
+
+wss.on("error", error => {
+    console.error("Erro geral WebSocket:", error.message);
+});
 
 // ==========================================
 // INICIALIZAÇÃO
