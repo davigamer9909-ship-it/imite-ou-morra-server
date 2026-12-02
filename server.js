@@ -775,13 +775,13 @@ function updateImitation(room, player, percentage) {
     const eliminado = !passou && player.attemptsLeft <= 0;
 
     if (eliminado) {
-        player.dead = true;
-        player.suspicion = 0;
+        verificarFimDaPartida(room);
 
-        if (room.farmer.targetId === player.id) {
-            room.farmer.targetId = null;
-            room.farmer.investigating = false;
+        if (room.status === "playing") {
+            verificarFimDaRodada(room);
         }
+
+        return;
     }
 
     const resultado = {
