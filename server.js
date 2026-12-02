@@ -77,7 +77,8 @@ const clients = new Map();
 const server = http.createServer((req, res) => {
 	if (req.url === "/" || req.url === "/health") {
 		res.writeHead(200, {
-			"Content-Type": "application/json"
+			"Content-Type": "application/json",
+			"Cache-Control": "no-store"
 		});
 
 		res.end(JSON.stringify({
@@ -110,7 +111,6 @@ function createId() {
 	return crypto.randomUUID();
 }
 
-
 function createRoomCode() {
 	const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -127,14 +127,12 @@ function createRoomCode() {
 	return code;
 }
 
-
 function randomPosition() {
 	return {
 		x: PLAYER_SPAWN.x,
 		y: PLAYER_SPAWN.y
 	};
 }
-
 
 function distance(a, b) {
 	const dx = a.x - b.x;
@@ -143,11 +141,9 @@ function distance(a, b) {
 	return Math.sqrt(dx * dx + dy * dy);
 }
 
-
 function clamp(value, min, max) {
 	return Math.max(min, Math.min(max, value));
 }
-
 
 function sanitizeName(name) {
 	if (typeof name !== "string") {
@@ -163,7 +159,6 @@ function sanitizeName(name) {
 	return name.substring(0, 20);
 }
 
-
 function send(socket, data) {
 	if (!socket || socket.readyState !== WebSocket.OPEN) {
 		return;
@@ -176,14 +171,12 @@ function send(socket, data) {
 	}
 }
 
-
 function sendError(socket, message) {
 	send(socket, {
 		type: "error",
 		message
 	});
 }
-
 
 function broadcast(room, data) {
 	const message = JSON.stringify(data);
@@ -201,18 +194,15 @@ function broadcast(room, data) {
 	}
 }
 
-
 function getRoomPlayer(room, playerId) {
 	return room.players.get(playerId) || null;
 }
-
 
 function getActivePlayers(room) {
 	return Array.from(room.players.values()).filter(
 		player => !player.dead && !player.won
 	);
 }
-
 
 function getPublicPlayer(player) {
 	return {
@@ -271,7 +261,6 @@ function getRoomState(room) {
 		active_players: getActivePlayers(room).length
 	};
 }
-
 
 function sendRoomState(room) {
 	const state = getRoomState(room);
@@ -348,7 +337,6 @@ function createRoomData(code) {
 	};
 }
 
-
 function createRoom(socket, playerName) {
 	const code = createRoomCode();
 	const room = createRoomData(code);
@@ -372,7 +360,6 @@ function createRoom(socket, playerName) {
 
 	sendRoomState(room);
 }
-
 
 function addPlayer(room, socket, playerName) {
 	if (room.players.size >= MAX_PLAYERS) {
@@ -448,7 +435,6 @@ function addPlayer(room, socket, playerName) {
 	return player;
 }
 
-
 function joinRoom(socket, code, playerName) {
 	if (typeof code !== "string") {
 		sendError(socket, "Código inválido.");
@@ -456,6 +442,11 @@ function joinRoom(socket, code, playerName) {
 	}
 
 	code = code.trim().toUpperCase();
+
+	if (code.length !== ROOM_CODE_LENGTH) {
+		sendError(socket, "O código da sala deve ter 5 caracteres.");
+		return;
+	}
 
 	const room = rooms.get(code);
 
@@ -480,7 +471,6 @@ function joinRoom(socket, code, playerName) {
 
 	sendRoomState(room);
 }
-
 
 function quickRoom(socket, playerName) {
 	let selectedRoom = null;
@@ -593,13 +583,11 @@ function resetRoundPlayers(room) {
 	}
 }
 
-
 function sortearAnimal() {
 	return ANIMALS[
 		Math.floor(Math.random() * ANIMALS.length)
 	];
 }
-
 
 function startGame(room) {
 	if (
@@ -656,7 +644,6 @@ function startGame(room) {
 	return true;
 }
 
-
 function iniciarNovaRodada(room, primeiraRodada = false) {
 	if (
 		room.status !== "playing" ||
@@ -666,7 +653,6 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 	}
 
 	room.round++;
-
 	resetRoundPlayers(room);
 	room.currentAnimal = sortearAnimal();
 
@@ -707,7 +693,6 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 	);
 }
 
-
 function verificarFimDaRodada(room) {
 	if (room.status !== "playing") {
 		return;
@@ -730,6 +715,10 @@ function verificarFimDaRodada(room) {
 // ==========================================
 
 function verificarFimDaPartida(room) {
+	if (room.status !== "playing") {
+		return;
+	}
+
 	if (getActivePlayers(room).length > 0) {
 		return;
 	}
@@ -737,6 +726,8 @@ function verificarFimDaPartida(room) {
 	const vencedores = Array.from(room.players.values()).filter(
 		player => player.won
 	);
+
+	room.status = "finished";
 
 	if (vencedores.length > 0) {
 		broadcast(room, {
@@ -749,6 +740,8 @@ function verificarFimDaPartida(room) {
 			message: "Todos os jogadores foram eliminados."
 		});
 	}
+
+	sendRoomState(room);
 }
 
 
@@ -763,7 +756,6 @@ function calcularSuspeita(percentage) {
 	if (percentage < 100) return 15;
 	return 55;
 }
-
 
 function updateImitation(room, player, percentage) {
 	if (
@@ -922,7 +914,6 @@ function chooseFarmerTarget(room) {
 	}
 }
 
-
 function updateFarmer(room, delta) {
 	if (room.status !== "playing") {
 		return;
@@ -963,17 +954,21 @@ function updateFarmer(room, delta) {
 	}
 }
 
-
 function catchPlayer(room, player) {
-	if (player.dead || player.won) {
+	if (
+		room.status !== "playing" ||
+		player.dead ||
+		player.won
+	) {
 		return;
 	}
 
 	player.dead = true;
 	player.suspicion = 0;
 
+	// Derrota individual: não encerra a partida dos outros.
 	send(player.socket, {
-		type: "game_over",
+		type: "lost",
 		reason: "farmer_caught",
 		message: "O fazendeiro descobriu você!"
 	});
@@ -1003,7 +998,7 @@ function catchPlayer(room, player) {
 
 	verificarFimDaPartida(room);
 
-	if (getActivePlayers(room).length > 0) {
+	if (room.status === "playing" && getActivePlayers(room).length > 0) {
 		verificarFimDaRodada(room);
 	}
 
@@ -1027,21 +1022,20 @@ function updatePlayerPosition(room, player, x, y, height) {
 	if (
 		typeof x !== "number" ||
 		typeof y !== "number" ||
-		typeof height !== "number" ||
 		!Number.isFinite(x) ||
-		!Number.isFinite(y) ||
-		!Number.isFinite(height)
+		!Number.isFinite(y)
 	) {
 		return;
 	}
 
+	// Compatibilidade: se height não vier, mantém a última altura.
+	if (typeof height !== "number" || !Number.isFinite(height)) {
+		height = player.height;
+	}
+
 	x = clamp(x, MAP_MIN, MAP_MAX);
 	y = clamp(y, MAP_MIN, MAP_MAX);
-	height = clamp(
-		height,
-		MIN_PLAYER_HEIGHT,
-		MAX_PLAYER_HEIGHT
-	);
+	height = clamp(height, MIN_PLAYER_HEIGHT, MAX_PLAYER_HEIGHT);
 
 	const now = Date.now();
 
@@ -1060,8 +1054,6 @@ function updatePlayerPosition(room, player, x, y, height) {
 
 	const newDistance = distance(player, { x, y });
 
-	// Validação vertical separada da validação horizontal.
-	// Isso impede saltos instantâneos de altura.
 	const diferencaVertical = Math.abs(
 		height - player.lastHeight
 	);
@@ -1071,8 +1063,6 @@ function updatePlayerPosition(room, player, x, y, height) {
 		player.height = height;
 	}
 
-	// O movimento horizontal continua sendo validado
-	// independentemente da altura.
 	if (newDistance > maxDistance) {
 		return;
 	}
@@ -1129,7 +1119,7 @@ function pickupBread(room, player) {
 
 	verificarFimDaPartida(room);
 
-	if (getActivePlayers(room).length > 0) {
+	if (room.status === "playing" && getActivePlayers(room).length > 0) {
 		verificarFimDaRodada(room);
 	}
 }
@@ -1141,6 +1131,7 @@ function pickupBread(room, player) {
 
 function handleChat(room, player, message) {
 	if (
+		room.status !== "playing" ||
 		player.dead ||
 		player.won ||
 		typeof message !== "string"
@@ -1218,7 +1209,7 @@ function leaveRoom(socket, disconnected = false) {
 	if (room.status === "playing") {
 		verificarFimDaPartida(room);
 
-		if (getActivePlayers(room).length > 0) {
+		if (room.status === "playing" && getActivePlayers(room).length > 0) {
 			verificarFimDaRodada(room);
 		}
 	}
@@ -1256,7 +1247,7 @@ function handleMessage(socket, data) {
 				return;
 			}
 
-			createRoom(socket, message.name);
+			createRoom(socket, message.name || message.player_name);
 			break;
 		}
 
@@ -1266,7 +1257,11 @@ function handleMessage(socket, data) {
 				return;
 			}
 
-			joinRoom(socket, message.code, message.name);
+			joinRoom(
+				socket,
+				message.code || message.room_code,
+				message.name || message.player_name
+			);
 			break;
 		}
 
@@ -1277,7 +1272,7 @@ function handleMessage(socket, data) {
 				return;
 			}
 
-			quickRoom(socket, message.name);
+			quickRoom(socket, message.name || message.player_name);
 			break;
 		}
 
