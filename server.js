@@ -27,6 +27,10 @@ const MAP_WIDTH = 2000;
 const MAP_HEIGHT = 1200;
 
 const MAX_MESSAGE_LENGTH = 12000;
+const MAX_CHAT_LENGTH = 240;
+
+const POSITION_BROADCAST_INTERVAL = 100;
+const STATE_BROADCAST_INTERVAL = 500;
 
 const ANIMALS = [
 	"vaca",
@@ -44,6 +48,11 @@ const ANIMALS = [
 const rooms = new Map();
 const clients = new Map();
 
+
+// ==========================================
+// SERVIDOR HTTP
+// ==========================================
+
 const server = http.createServer((req, res) => {
 	if (req.url === "/" || req.url === "/health") {
 		res.writeHead(200, {
@@ -52,7 +61,7 @@ const server = http.createServer((req, res) => {
 
 		res.end(JSON.stringify({
 			status: "online",
-			game: "Imitar Animais",
+			game: "Imite ou Morra",
 			players: clients.size,
 			rooms: rooms.size,
 			min_players: MIN_PLAYERS,
@@ -71,6 +80,10 @@ const wss = new WebSocket.Server({
 	maxPayload: MAX_MESSAGE_LENGTH
 });
 
+
+// ==========================================
+// FUNÇÕES BÁSICAS
+// ==========================================
 
 function createId() {
 	return crypto.randomUUID();
@@ -115,12 +128,31 @@ function clamp(value, min, max) {
 }
 
 
+function sanitizeName(name) {
+	if (typeof name !== "string") {
+		return "Jogador";
+	}
+
+	name = name.trim();
+
+	if (name.length === 0) {
+		return "Jogador";
+	}
+
+	return name.substring(0, 20);
+}
+
+
 function send(socket, data) {
 	if (!socket || socket.readyState !== WebSocket.OPEN) {
 		return;
 	}
 
-	socket.send(JSON.stringify(data));
+	try {
+		socket.send(JSON.stringify(data));
+	} catch (error) {
+		console.error("Erro ao enviar mensagem:", error.message);
+	}
 }
 
 
@@ -136,8 +168,14 @@ function broadcast(room, data) {
 	const message = JSON.stringify(data);
 
 	for (const player of room.players.values()) {
-		if (player.socket.readyState === WebSocket.OPEN) {
+		if (player.socket.readyState !== WebSocket.OPEN) {
+			continue;
+		}
+
+		try {
 			player.socket.send(message);
+		} catch (error) {
+			console.error("Erro no broadcast:", error.message);
 		}
 	}
 }
@@ -155,28 +193,48 @@ function getActivePlayers(room) {
 }
 
 
+function getPublicPlayer(player) {
+	return {
+		id: player.id,
+		player_id: player.id,
+		name: player.name,
+
+		x: player.x,
+		y: player.y,
+
+		dead: player.dead,
+		won: player.won,
+
+		imitation: player.imitation,
+		suspicion: player.suspicion,
+
+		attempts_left: player.attemptsLeft,
+		attempts_used: player.attemptsUsed,
+
+		passed_round: player.passedRound
+	};
+}
+
+
+// ==========================================
+// ESTADO DA SALA
+// ==========================================
+
 function getRoomState(room) {
 	return {
 		code: room.code,
 		status: room.status,
 
-		players: Array.from(room.players.values()).map(player => ({
-			id: player.id,
-			name: player.name,
-			x: player.x,
-			y: player.y,
-			dead: player.dead,
-			won: player.won,
-			imitation: player.imitation,
+		host_id: room.hostId,
 
-			attempts_left: player.attemptsLeft,
-			attempts_used: player.attemptsUsed,
-			passed_round: player.passedRound
-		})),
+		players: Array.from(room.players.values()).map(
+			getPublicPlayer
+		),
 
 		farmer: {
 			x: room.farmer.x,
 			y: room.farmer.y,
+
 			target_id: room.farmer.targetId,
 			investigating: room.farmer.investigating
 		},
@@ -189,25 +247,70 @@ function getRoomState(room) {
 
 		current_animal: room.currentAnimal,
 		round: room.round,
+
 		active_players: getActivePlayers(room).length
 	};
 }
 
 
 function sendRoomState(room) {
+	const state = getRoomState(room);
+
+	// Compatibilidade: dados na raiz e também dentro de state.
 	broadcast(room, {
 		type: "room_state",
-		state: getRoomState(room)
+
+		...state,
+
+		state: state
 	});
 }
 
 
-function createRoom(socket, playerName) {
-	const code = createRoomCode();
+// ==========================================
+// SINCRONIZAÇÃO DE POSIÇÕES
+// ==========================================
 
-	const room = {
+function broadcastPositions(room) {
+	if (room.status !== "playing") {
+		return;
+	}
+
+	const players = Array.from(room.players.values()).map(
+		getPublicPlayer
+	);
+
+	// Atualiza todos os gnomos em todos os clientes.
+	broadcast(room, {
+		type: "positions_updated",
+		players: players
+	});
+
+	// Mantém compatibilidade com clientes que usam player_moved.
+	// O estado completo acima é a fonte principal de sincronização.
+
+	// O servidor é o único responsável pelo movimento do fazendeiro.
+	broadcast(room, {
+		type: "farmer_position",
+
+		x: room.farmer.x,
+		y: room.farmer.y,
+
+		target_id: room.farmer.targetId,
+		investigating: room.farmer.investigating
+	});
+}
+
+
+// ==========================================
+// CRIAÇÃO DE SALAS
+// ==========================================
+
+function createRoomData(code) {
+	return {
 		code: code,
 		status: "waiting",
+
 		players: new Map(),
 
 		hostId: null,
@@ -215,12 +318,16 @@ function createRoom(socket, playerName) {
 		startAt: 0,
 		lastTick: Date.now(),
 
+		lastPositionBroadcastAt: 0,
+		lastStateBroadcastAt: 0,
+
 		currentAnimal: "",
 		round: 0,
 
 		farmer: {
 			x: MAP_WIDTH / 2,
 			y: MAP_HEIGHT / 2,
+
 			targetId: null,
 			investigating: false
 		},
@@ -228,9 +335,16 @@ function createRoom(socket, playerName) {
 		bread: {
 			x: MAP_WIDTH / 2 + 100,
 			y: MAP_HEIGHT / 2 - 80,
+
 			taken: false
 		}
 	};
+}
+
+
+function createRoom(socket, playerName) {
+	const code = createRoomCode();
+	const room = createRoomData(code);
 
 	rooms.set(code, room);
 
@@ -243,8 +357,12 @@ function createRoom(socket, playerName) {
 
 	send(socket, {
 		type: "room_created",
+
 		code: code,
+
+		id: player.id,
 		player_id: player.id,
+
 		host: true
 	});
 
@@ -282,6 +400,7 @@ function addPlayer(room, socket, playerName) {
 
 		attemptsLeft: MAX_ATTEMPTS,
 		attemptsUsed: 0,
+
 		passedRound: false,
 
 		dead: false,
@@ -305,17 +424,22 @@ function addPlayer(room, socket, playerName) {
 	socket.playerId = id;
 	socket.roomCode = room.code;
 
-	broadcast(room, {
-		type: "player_joined",
-		player: {
-			id: player.id,
-			name: player.name,
-			x: player.x,
-			y: player.y
-		}
+	// O cliente recebe seu ID depois de entrar na sala.
+	send(socket, {
+		type: "connected",
+		id: id,
+		player_id: id
 	});
 
-	if (room.players.size >= MIN_PLAYERS && room.startAt === 0) {
+	broadcast(room, {
+		type: "player_joined",
+		player: getPublicPlayer(player)
+	});
+
+	if (
+		room.players.size >= MIN_PLAYERS &&
+		room.startAt === 0
+	) {
 		room.startAt = Date.now() + START_COUNTDOWN;
 
 		broadcast(room, {
@@ -325,21 +449,6 @@ function addPlayer(room, socket, playerName) {
 	}
 
 	return player;
-}
-
-
-function sanitizeName(name) {
-	if (typeof name !== "string") {
-		return "Jogador";
-	}
-
-	name = name.trim();
-
-	if (name.length === 0) {
-		return "Jogador";
-	}
-
-	return name.substring(0, 20);
 }
 
 
@@ -366,8 +475,12 @@ function joinRoom(socket, code, playerName) {
 
 	send(socket, {
 		type: "room_joined",
+
 		code: room.code,
+
+		id: player.id,
 		player_id: player.id,
+
 		host: player.id === room.hostId
 	});
 
@@ -389,7 +502,11 @@ function quickRoom(socket, playerName) {
 	}
 
 	if (selectedRoom) {
-		const player = addPlayer(selectedRoom, socket, playerName);
+		const player = addPlayer(
+			selectedRoom,
+			socket,
+			playerName
+		);
 
 		if (!player) {
 			return;
@@ -397,8 +514,12 @@ function quickRoom(socket, playerName) {
 
 		send(socket, {
 			type: "quick_room_joined",
+
 			code: selectedRoom.code,
+
+			id: player.id,
 			player_id: player.id,
+
 			host: player.id === selectedRoom.hostId
 		});
 
@@ -454,6 +575,7 @@ function startGame(room) {
 
 	room.farmer.x = MAP_WIDTH / 2;
 	room.farmer.y = MAP_HEIGHT / 2;
+
 	room.farmer.targetId = null;
 	room.farmer.investigating = false;
 
@@ -468,6 +590,7 @@ function startGame(room) {
 
 		player.attemptsLeft = MAX_ATTEMPTS;
 		player.attemptsUsed = 0;
+
 		player.passedRound = false;
 
 		const pos = randomPosition();
@@ -477,8 +600,13 @@ function startGame(room) {
 
 		player.lastX = pos.x;
 		player.lastY = pos.y;
+
 		player.lastMoveAt = Date.now();
 	}
+
+	room.lastTick = Date.now();
+	room.lastPositionBroadcastAt = 0;
+	room.lastStateBroadcastAt = 0;
 
 	iniciarNovaRodada(room, true);
 }
@@ -502,26 +630,36 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 	if (!primeiraRodada) {
 		broadcast(room, {
 			type: "round_advanced",
+
 			round: room.round,
 			animal: room.currentAnimal,
+
 			message: "Todos passaram! Uma nova rodada começou!"
 		});
 	}
 
 	if (primeiraRodada) {
+		const state = getRoomState(room);
+
 		broadcast(room, {
 			type: "game_started",
-			state: getRoomState(room)
+
+			round: room.round,
+			animal: room.currentAnimal,
+
+			state: state
 		});
 	}
 
 	broadcast(room, {
 		type: "animal_sound",
+
 		animal: room.currentAnimal,
 		round: room.round
 	});
 
 	sendRoomState(room);
+	broadcastPositions(room);
 
 	console.log(
 		"Sala",
@@ -558,7 +696,36 @@ function verificarFimDaRodada(room) {
 
 
 // ==========================================
-// SISTEMA DE IMITAÇÃO E 5 TENTATIVAS
+// FIM DA PARTIDA
+// ==========================================
+
+function verificarFimDaPartida(room) {
+	const ativos = getActivePlayers(room);
+
+	if (ativos.length > 0) {
+		return;
+	}
+
+	const vencedores = Array.from(room.players.values()).filter(
+		player => player.won
+	);
+
+	if (vencedores.length > 0) {
+		broadcast(room, {
+			type: "all_players_finished",
+			message: "Todos os jogadores terminaram a partida."
+		});
+	} else {
+		broadcast(room, {
+			type: "all_players_caught",
+			message: "Todos os jogadores foram eliminados."
+		});
+	}
+}
+
+
+// ==========================================
+// SISTEMA DE IMITAÇÃO
 // ==========================================
 
 function calcularSuspeita(percentage) {
@@ -599,14 +766,20 @@ function updateImitation(room, player, percentage) {
 		return;
 	}
 
-	if (typeof percentage !== "number" || !Number.isFinite(percentage)) {
+	if (
+		typeof percentage !== "number" ||
+		!Number.isFinite(percentage)
+	) {
 		sendError(player.socket, "Porcentagem inválida.");
 		return;
 	}
 
 	const now = Date.now();
 
-	if (now - player.lastImitationAt < IMITATION_COOLDOWN) {
+	if (
+		now - player.lastImitationAt <
+		IMITATION_COOLDOWN
+	) {
 		sendError(
 			player.socket,
 			"Aguarde um pouco antes de enviar outra tentativa."
@@ -614,17 +787,22 @@ function updateImitation(room, player, percentage) {
 		return;
 	}
 
-	percentage = clamp(Math.round(percentage), 0, 100);
+	percentage = clamp(
+		Math.round(percentage),
+		0,
+		100
+	);
 
 	player.lastImitationAt = now;
+
 	player.attemptsUsed++;
+
 	player.attemptsLeft = Math.max(
 		0,
 		MAX_ATTEMPTS - player.attemptsUsed
 	);
 
 	player.imitation = percentage;
-
 	player.suspicion = calcularSuspeita(percentage);
 
 	const passou = percentage >= MIN_PERFECTION;
@@ -633,18 +811,21 @@ function updateImitation(room, player, percentage) {
 		player.passedRound = true;
 	}
 
-	const eliminado = !passou && player.attemptsLeft <= 0;
+	const eliminado =
+		!passou &&
+		player.attemptsLeft <= 0;
 
 	if (eliminado) {
 		player.dead = true;
 		player.suspicion = 0;
 	}
 
-	// Resultado individual e sincronizado.
 	broadcast(room, {
 		type: "imitation_attempt_result",
 
+		id: player.id,
 		player_id: player.id,
+
 		player_name: player.name,
 
 		percentage: percentage,
@@ -658,10 +839,12 @@ function updateImitation(room, player, percentage) {
 		round: room.round
 	});
 
-	// Mantém compatibilidade com o evento anterior.
 	broadcast(room, {
 		type: "imitation_updated",
+
+		id: player.id,
 		player_id: player.id,
+
 		percentage: percentage,
 		suspicion: player.suspicion
 	});
@@ -669,8 +852,13 @@ function updateImitation(room, player, percentage) {
 	if (passou) {
 		send(player.socket, {
 			type: "player_passed_round",
+
+			id: player.id,
+			player_id: player.id,
+
 			round: room.round,
 			percentage: percentage,
+
 			message: "Você conseguiu imitar o animal!"
 		});
 	}
@@ -678,14 +866,20 @@ function updateImitation(room, player, percentage) {
 	if (eliminado) {
 		send(player.socket, {
 			type: "game_over",
+
 			reason: "imitation_failed",
-			message: "Você gastou suas 5 tentativas e não conseguiu imitar o animal."
+
+			message: "Você gastou suas 5 tentativas."
 		});
 
 		broadcast(room, {
 			type: "player_eliminated",
+
+			id: player.id,
 			player_id: player.id,
+
 			player_name: player.name,
+
 			reason: "imitation_failed"
 		});
 
@@ -697,12 +891,10 @@ function updateImitation(room, player, percentage) {
 	}
 
 	sendRoomState(room);
+	broadcastPositions(room);
 
-	if (getActivePlayers(room).length === 0) {
-		broadcast(room, {
-			type: "all_players_caught"
-		});
-
+	if (eliminado) {
+		verificarFimDaPartida(room);
 		return;
 	}
 
@@ -711,7 +903,7 @@ function updateImitation(room, player, percentage) {
 
 
 // ==========================================
-// FAZENDEIRO
+// FAZENDEIRO - CONTROLADO PELO SERVIDOR
 // ==========================================
 
 function chooseFarmerTarget(room) {
@@ -736,7 +928,6 @@ function chooseFarmerTarget(room) {
 		const dist = distance(room.farmer, player);
 
 		let score = suspicion;
-
 		score += Math.max(0, 100 - dist / 10);
 
 		if (score > bestScore) {
@@ -768,7 +959,10 @@ function updateFarmer(room, delta) {
 		return;
 	}
 
-	const target = getRoomPlayer(room, farmer.targetId);
+	const target = getRoomPlayer(
+		room,
+		farmer.targetId
+	);
 
 	if (!target || target.dead || target.won) {
 		farmer.targetId = null;
@@ -784,14 +978,29 @@ function updateFarmer(room, delta) {
 	if (dist > 0) {
 		const move = FARMER_SPEED * delta;
 
-		farmer.x += (dx / dist) * Math.min(move, dist);
-		farmer.y += (dy / dist) * Math.min(move, dist);
+		farmer.x +=
+			(dx / dist) * Math.min(move, dist);
+
+		farmer.y +=
+			(dy / dist) * Math.min(move, dist);
 	}
 
-	farmer.x = clamp(farmer.x, 0, MAP_WIDTH);
-	farmer.y = clamp(farmer.y, 0, MAP_HEIGHT);
+	farmer.x = clamp(
+		farmer.x,
+		0,
+		MAP_WIDTH
+	);
 
-	if (distance(farmer, target) <= FARMER_CATCH_DISTANCE) {
+	farmer.y = clamp(
+		farmer.y,
+		0,
+		MAP_HEIGHT
+	);
+
+	if (
+		distance(farmer, target) <=
+		FARMER_CATCH_DISTANCE
+	) {
 		catchPlayer(room, target);
 	}
 }
@@ -807,14 +1016,30 @@ function catchPlayer(room, player) {
 
 	send(player.socket, {
 		type: "game_over",
+
 		reason: "farmer_caught",
+
 		message: "O fazendeiro descobriu você!"
 	});
 
 	broadcast(room, {
 		type: "player_caught",
+
+		id: player.id,
 		player_id: player.id,
+
 		player_name: player.name
+	});
+
+	broadcast(room, {
+		type: "player_eliminated",
+
+		id: player.id,
+		player_id: player.id,
+
+		player_name: player.name,
+
+		reason: "farmer_caught"
 	});
 
 	if (room.farmer.targetId === player.id) {
@@ -822,20 +1047,25 @@ function catchPlayer(room, player) {
 		room.farmer.investigating = false;
 	}
 
-	if (getActivePlayers(room).length === 0) {
-		broadcast(room, {
-			type: "all_players_caught"
-		});
-	} else {
+	sendRoomState(room);
+	broadcastPositions(room);
+
+	verificarFimDaPartida(room);
+
+	if (getActivePlayers(room).length > 0) {
 		verificarFimDaRodada(room);
 	}
 
-	sendRoomState(room);
+	console.log(
+		player.name,
+		"foi capturado pelo fazendeiro na sala",
+		room.code
+	);
 }
 
 
 // ==========================================
-// MOVIMENTAÇÃO DOS JOGADORES
+// MOVIMENTAÇÃO DOS GNOMOS
 // ==========================================
 
 function updatePlayerPosition(room, player, x, y) {
@@ -867,11 +1097,18 @@ function updatePlayerPosition(room, player, x, y) {
 	);
 
 	const maxDistance =
-		PLAYER_SPEED_LIMIT * Math.min(elapsed, 0.5) + 25;
+		PLAYER_SPEED_LIMIT *
+		Math.min(elapsed, 0.5) + 25;
 
 	const newDistance = distance(
-		{ x: player.x, y: player.y },
-		{ x: x, y: y }
+		{
+			x: player.x,
+			y: player.y
+		},
+		{
+			x: x,
+			y: y
+		}
 	);
 
 	if (newDistance > maxDistance) {
@@ -885,18 +1122,11 @@ function updatePlayerPosition(room, player, x, y) {
 	player.y = y;
 
 	player.lastMoveAt = now;
-
-	broadcast(room, {
-		type: "player_moved",
-		player_id: player.id,
-		x: player.x,
-		y: player.y
-	});
 }
 
 
 // ==========================================
-// SISTEMA DO PÃO E VITÓRIA
+// PÃO E VITÓRIA
 // ==========================================
 
 function pickupBread(room, player) {
@@ -915,7 +1145,10 @@ function pickupBread(room, player) {
 	const dist = distance(player, room.bread);
 
 	if (dist > BREAD_PICKUP_DISTANCE) {
-		sendError(player.socket, "Você está longe demais do pão.");
+		sendError(
+			player.socket,
+			"Você está longe demais do pão."
+		);
 		return;
 	}
 
@@ -924,19 +1157,67 @@ function pickupBread(room, player) {
 
 	send(player.socket, {
 		type: "win",
+
+		id: player.id,
+		player_id: player.id,
+
 		reason: "bread_collected",
+
 		message: "Você conseguiu pegar o pão!"
 	});
 
 	broadcast(room, {
 		type: "bread_taken",
+
+		id: player.id,
 		player_id: player.id,
+
 		player_name: player.name
 	});
 
-	verificarFimDaRodada(room);
-
 	sendRoomState(room);
+	broadcastPositions(room);
+
+	verificarFimDaPartida(room);
+
+	if (getActivePlayers(room).length > 0) {
+		verificarFimDaRodada(room);
+	}
+}
+
+
+// ==========================================
+// CHAT
+// ==========================================
+
+function handleChat(room, player, message) {
+	if (player.dead || player.won) {
+		return;
+	}
+
+	if (typeof message !== "string") {
+		return;
+	}
+
+	message = message.trim();
+
+	if (message.length === 0) {
+		return;
+	}
+
+	message = message.substring(0, MAX_CHAT_LENGTH);
+
+	broadcast(room, {
+		type: "chat",
+
+		id: player.id,
+		player_id: player.id,
+
+		name: player.name,
+		message: message,
+
+		time: Date.now()
+	});
 }
 
 
@@ -959,7 +1240,9 @@ function leaveRoom(socket, disconnected = false) {
 		return;
 	}
 
-	const player = room.players.get(clientData.playerId);
+	const player = room.players.get(
+		clientData.playerId
+	);
 
 	if (!player) {
 		return;
@@ -969,14 +1252,22 @@ function leaveRoom(socket, disconnected = false) {
 
 	broadcast(room, {
 		type: "player_left",
+
+		id: player.id,
 		player_id: player.id,
+
 		player_name: player.name,
+
 		disconnected: disconnected
 	});
 
 	if (room.hostId === player.id) {
-		const nextPlayer = room.players.values().next().value;
-		room.hostId = nextPlayer ? nextPlayer.id : null;
+		const nextPlayer =
+			room.players.values().next().value;
+
+		room.hostId = nextPlayer
+			? nextPlayer.id
+			: null;
 	}
 
 	if (room.players.size === 0) {
@@ -984,7 +1275,10 @@ function leaveRoom(socket, disconnected = false) {
 		return;
 	}
 
-	if (room.status === "waiting" && room.players.size < MIN_PLAYERS) {
+	if (
+		room.status === "waiting" &&
+		room.players.size < MIN_PLAYERS
+	) {
 		room.startAt = 0;
 
 		broadcast(room, {
@@ -998,10 +1292,15 @@ function leaveRoom(socket, disconnected = false) {
 	}
 
 	if (room.status === "playing") {
-		verificarFimDaRodada(room);
+		verificarFimDaPartida(room);
+
+		if (getActivePlayers(room).length > 0) {
+			verificarFimDaRodada(room);
+		}
 	}
 
 	sendRoomState(room);
+	broadcastPositions(room);
 }
 
 
@@ -1019,7 +1318,10 @@ function handleMessage(socket, data) {
 		return;
 	}
 
-	if (!message || typeof message.type !== "string") {
+	if (
+		!message ||
+		typeof message.type !== "string"
+	) {
 		sendError(socket, "Tipo de mensagem inválido.");
 		return;
 	}
@@ -1043,11 +1345,17 @@ function handleMessage(socket, data) {
 				return;
 			}
 
-			joinRoom(socket, message.code, message.name);
+			joinRoom(
+				socket,
+				message.code,
+				message.name
+			);
+
 			break;
 		}
 
-		case "quick_room": {
+		case "quick_room":
+		case "quick_join": {
 			if (clientData) {
 				sendError(socket, "Você já está em uma sala.");
 				return;
@@ -1063,7 +1371,11 @@ function handleMessage(socket, data) {
 			const room = rooms.get(clientData.roomCode);
 			if (!room) return;
 
-			const player = getRoomPlayer(room, clientData.playerId);
+			const player = getRoomPlayer(
+				room,
+				clientData.playerId
+			);
+
 			if (!player) return;
 
 			updatePlayerPosition(
@@ -1082,7 +1394,11 @@ function handleMessage(socket, data) {
 			const room = rooms.get(clientData.roomCode);
 			if (!room) return;
 
-			const player = getRoomPlayer(room, clientData.playerId);
+			const player = getRoomPlayer(
+				room,
+				clientData.playerId
+			);
+
 			if (!player) return;
 
 			updateImitation(
@@ -1100,10 +1416,37 @@ function handleMessage(socket, data) {
 			const room = rooms.get(clientData.roomCode);
 			if (!room) return;
 
-			const player = getRoomPlayer(room, clientData.playerId);
+			const player = getRoomPlayer(
+				room,
+				clientData.playerId
+			);
+
 			if (!player) return;
 
 			pickupBread(room, player);
+			break;
+		}
+
+		case "chat":
+		case "send_chat": {
+			if (!clientData) return;
+
+			const room = rooms.get(clientData.roomCode);
+			if (!room) return;
+
+			const player = getRoomPlayer(
+				room,
+				clientData.playerId
+			);
+
+			if (!player) return;
+
+			handleChat(
+				room,
+				player,
+				message.message
+			);
+
 			break;
 		}
 
@@ -1156,7 +1499,8 @@ wss.on("connection", socket => {
 		leaveRoom(socket, true);
 	});
 
-	socket.on("error", () => {
+	socket.on("error", error => {
+		console.error("Erro WebSocket:", error.message);
 		leaveRoom(socket, true);
 	});
 });
@@ -1171,7 +1515,10 @@ setInterval(() => {
 
 	for (const room of rooms.values()) {
 		if (room.status === "waiting") {
-			if (room.startAt > 0 && now >= room.startAt) {
+			if (
+				room.startAt > 0 &&
+				now >= room.startAt
+			) {
 				startGame(room);
 			}
 
@@ -1189,22 +1536,53 @@ setInterval(() => {
 
 		room.lastTick = now;
 
+		// O servidor movimenta o fazendeiro.
 		updateFarmer(room, delta);
 
-		if (now % 500 < TICK_RATE) {
+		// Sincroniza gnomos e fazendeiro a cada 100 ms.
+		if (
+			now - room.lastPositionBroadcastAt >=
+			POSITION_BROADCAST_INTERVAL
+		) {
+			room.lastPositionBroadcastAt = now;
+			broadcastPositions(room);
+		}
+
+		// Envia o estado completo a cada 500 ms.
+		if (
+			now - room.lastStateBroadcastAt >=
+			STATE_BROADCAST_INTERVAL
+		) {
+			room.lastStateBroadcastAt = now;
 			sendRoomState(room);
 		}
 	}
 }, TICK_RATE);
 
 
+// ==========================================
+// INICIALIZAÇÃO
+// ==========================================
+
 server.listen(PORT, "0.0.0.0", () => {
 	console.log("==================================");
-	console.log(" SERVIDOR IMITAR ANIMAIS ONLINE");
+	console.log(" IMITE OU MORRA - ONLINE");
 	console.log("==================================");
+
 	console.log("Porta:", PORT);
-	console.log("Jogadores por sala:", MIN_PLAYERS, "até", MAX_PLAYERS);
-	console.log("Tentativas por rodada:", MAX_ATTEMPTS);
+
+	console.log(
+		"Jogadores por sala:",
+		MIN_PLAYERS,
+		"até",
+		MAX_PLAYERS
+	);
+
+	console.log("Tentativas:", MAX_ATTEMPTS);
 	console.log("Perfeição mínima:", MIN_PERFECTION + "%");
+
+	console.log("Sincronização:", POSITION_BROADCAST_INTERVAL + "ms");
+	console.log("Fazendeiro: controlado pelo servidor");
+
 	console.log("WebSocket ativo");
 });
