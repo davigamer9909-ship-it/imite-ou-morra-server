@@ -27,22 +27,11 @@ const BREAD_PICKUP_DISTANCE = 2.0;
 const MAP_MIN = -55;
 const MAP_MAX = 55;
 
-const PLAYER_SPAWN = {
-	x: 0.0,
-	y: 2.06
-};
-
+const PLAYER_SPAWN = { x: 0.0, y: 2.06 };
 const PLAYER_HEIGHT_SPAWN = 2.374;
 
-const FARMER_SPAWN = {
-	x: 4.519,
-	y: -20.0
-};
-
-const BREAD_SPAWN = {
-	x: 10.0,
-	y: -15.0
-};
+const FARMER_SPAWN = { x: 4.519, y: -20.0 };
+const BREAD_SPAWN = { x: 10.0, y: -15.0 };
 
 const MIN_PLAYER_HEIGHT = -10.0;
 const MAX_PLAYER_HEIGHT = 30.0;
@@ -68,7 +57,6 @@ const ANIMALS = [
 
 const rooms = new Map();
 const clients = new Map();
-
 
 // ==========================================
 // HTTP
@@ -101,7 +89,6 @@ const wss = new WebSocket.Server({
 	server,
 	maxPayload: MAX_MESSAGE_LENGTH
 });
-
 
 // ==========================================
 // FUNÇÕES BÁSICAS
@@ -227,7 +214,6 @@ function getPublicPlayer(player) {
 	};
 }
 
-
 // ==========================================
 // ESTADO DA SALA
 // ==========================================
@@ -272,7 +258,6 @@ function sendRoomState(room) {
 	});
 }
 
-
 // ==========================================
 // SINCRONIZAÇÃO
 // ==========================================
@@ -300,7 +285,6 @@ function broadcastPositions(room) {
 	});
 }
 
-
 // ==========================================
 // SALAS
 // ==========================================
@@ -313,9 +297,7 @@ function createRoomData(code) {
 		players: new Map(),
 		hostId: null,
 
-		startAt: 0,
 		lastTick: Date.now(),
-
 		lastPositionBroadcastAt: 0,
 		lastStateBroadcastAt: 0,
 
@@ -363,10 +345,7 @@ function createRoom(socket, playerName) {
 
 function addPlayer(room, socket, playerName) {
 	if (room.players.size >= MAX_PLAYERS) {
-		send(socket, {
-			type: "room_full"
-		});
-
+		send(socket, { type: "room_full" });
 		sendError(socket, "Esta sala está cheia.");
 		return null;
 	}
@@ -444,7 +423,7 @@ function joinRoom(socket, code, playerName) {
 	code = code.trim().toUpperCase();
 
 	if (code.length !== ROOM_CODE_LENGTH) {
-		sendError(socket, "O código da sala deve ter 5 caracteres.");
+		sendError(socket, "O código deve ter 5 caracteres.");
 		return;
 	}
 
@@ -511,7 +490,6 @@ function quickRoom(socket, playerName) {
 	createRoom(socket, playerName);
 }
 
-
 // ==========================================
 // INÍCIO MANUAL
 // ==========================================
@@ -552,7 +530,7 @@ function requestStartGame(socket, clientData) {
 	}
 
 	if (room.players.size > MAX_PLAYERS) {
-		sendError(socket, "Quantidade máxima de jogadores excedida.");
+		sendError(socket, "Quantidade máxima excedida.");
 		return;
 	}
 
@@ -560,7 +538,6 @@ function requestStartGame(socket, clientData) {
 		sendError(socket, "Não foi possível iniciar a partida.");
 	}
 }
-
 
 // ==========================================
 // RODADAS
@@ -599,7 +576,6 @@ function startGame(room) {
 	}
 
 	room.status = "playing";
-	room.startAt = 0;
 	room.round = 0;
 
 	room.farmer.x = FARMER_SPAWN.x;
@@ -663,9 +639,7 @@ function iniciarNovaRodada(room, primeiraRodada = false) {
 			animal: room.currentAnimal,
 			message: "Todos passaram! Uma nova rodada começou!"
 		});
-	}
-
-	if (primeiraRodada) {
+	} else {
 		broadcast(room, {
 			type: "game_started",
 			round: room.round,
@@ -700,15 +674,13 @@ function verificarFimDaRodada(room) {
 
 	const ativos = getActivePlayers(room);
 
-	if (ativos.length === 0) {
-		return;
-	}
-
-	if (ativos.every(player => player.passedRound)) {
+	if (
+		ativos.length > 0 &&
+		ativos.every(player => player.passedRound)
+	) {
 		iniciarNovaRodada(room);
 	}
 }
-
 
 // ==========================================
 // FIM DA PARTIDA
@@ -723,27 +695,23 @@ function verificarFimDaPartida(room) {
 		return;
 	}
 
+	room.status = "finished";
+
 	const vencedores = Array.from(room.players.values()).filter(
 		player => player.won
 	);
 
-	room.status = "finished";
-
-	if (vencedores.length > 0) {
-		broadcast(room, {
-			type: "all_players_finished",
-			message: "Todos os jogadores terminaram a partida."
-		});
-	} else {
-		broadcast(room, {
-			type: "all_players_caught",
-			message: "Todos os jogadores foram eliminados."
-		});
-	}
+	broadcast(room, {
+		type: vencedores.length > 0
+			? "all_players_finished"
+			: "all_players_caught",
+		message: vencedores.length > 0
+			? "Todos os jogadores terminaram a partida."
+			: "Todos os jogadores foram eliminados."
+	});
 
 	sendRoomState(room);
 }
-
 
 // ==========================================
 // IMITAÇÃO
@@ -871,7 +839,6 @@ function updateImitation(room, player, percentage) {
 	verificarFimDaRodada(room);
 }
 
-
 // ==========================================
 // FAZENDEIRO
 // ==========================================
@@ -896,7 +863,6 @@ function chooseFarmerTarget(room) {
 		}
 
 		const dist = distance(room.farmer, player);
-
 		const score = suspicion + Math.max(0, 100 - dist * 2);
 
 		if (score > bestScore) {
@@ -941,9 +907,10 @@ function updateFarmer(room, delta) {
 
 	if (dist > 0) {
 		const move = FARMER_SPEED * delta;
+		const amount = Math.min(move, dist);
 
-		farmer.x += (dx / dist) * Math.min(move, dist);
-		farmer.y += (dy / dist) * Math.min(move, dist);
+		farmer.x += (dx / dist) * amount;
+		farmer.y += (dy / dist) * amount;
 	}
 
 	farmer.x = clamp(farmer.x, MAP_MIN, MAP_MAX);
@@ -966,9 +933,9 @@ function catchPlayer(room, player) {
 	player.dead = true;
 	player.suspicion = 0;
 
-	// Derrota individual: não encerra a partida dos outros.
+	// O cliente já espera o evento game_over.
 	send(player.socket, {
-		type: "lost",
+		type: "game_over",
 		reason: "farmer_caught",
 		message: "O fazendeiro descobriu você!"
 	});
@@ -998,13 +965,15 @@ function catchPlayer(room, player) {
 
 	verificarFimDaPartida(room);
 
-	if (room.status === "playing" && getActivePlayers(room).length > 0) {
+	if (
+		room.status === "playing" &&
+		getActivePlayers(room).length > 0
+	) {
 		verificarFimDaRodada(room);
 	}
 
 	console.log(player.name, "foi capturado na sala", room.code);
 }
-
 
 // ==========================================
 // MOVIMENTO DOS JOGADORES
@@ -1028,8 +997,10 @@ function updatePlayerPosition(room, player, x, y, height) {
 		return;
 	}
 
-	// Compatibilidade: se height não vier, mantém a última altura.
-	if (typeof height !== "number" || !Number.isFinite(height)) {
+	if (
+		typeof height !== "number" ||
+		!Number.isFinite(height)
+	) {
 		height = player.height;
 	}
 
@@ -1058,12 +1029,11 @@ function updatePlayerPosition(room, player, x, y, height) {
 		height - player.lastHeight
 	);
 
-	if (diferencaVertical <= maxVerticalDistance) {
-		player.lastHeight = height;
-		player.height = height;
+	if (newDistance > maxDistance) {
+		return;
 	}
 
-	if (newDistance > maxDistance) {
+	if (diferencaVertical > maxVerticalDistance) {
 		return;
 	}
 
@@ -1073,9 +1043,11 @@ function updatePlayerPosition(room, player, x, y, height) {
 	player.x = x;
 	player.y = y;
 
+	player.lastHeight = height;
+	player.height = height;
+
 	player.lastMoveAt = now;
 }
-
 
 // ==========================================
 // PÃO
@@ -1119,11 +1091,13 @@ function pickupBread(room, player) {
 
 	verificarFimDaPartida(room);
 
-	if (room.status === "playing" && getActivePlayers(room).length > 0) {
+	if (
+		room.status === "playing" &&
+		getActivePlayers(room).length > 0
+	) {
 		verificarFimDaRodada(room);
 	}
 }
-
 
 // ==========================================
 // CHAT
@@ -1154,7 +1128,6 @@ function handleChat(room, player, message) {
 		time: Date.now()
 	});
 }
-
 
 // ==========================================
 // SAIR DA SALA
@@ -1209,7 +1182,10 @@ function leaveRoom(socket, disconnected = false) {
 	if (room.status === "playing") {
 		verificarFimDaPartida(room);
 
-		if (room.status === "playing" && getActivePlayers(room).length > 0) {
+		if (
+			room.status === "playing" &&
+			getActivePlayers(room).length > 0
+		) {
 			verificarFimDaRodada(room);
 		}
 	}
@@ -1217,7 +1193,6 @@ function leaveRoom(socket, disconnected = false) {
 	sendRoomState(room);
 	broadcastPositions(room);
 }
-
 
 // ==========================================
 // MENSAGENS
@@ -1241,17 +1216,19 @@ function handleMessage(socket, data) {
 	const clientData = clients.get(socket);
 
 	switch (message.type) {
-		case "create_room": {
+		case "create_room":
 			if (clientData) {
 				sendError(socket, "Você já está em uma sala.");
 				return;
 			}
 
-			createRoom(socket, message.name || message.player_name);
+			createRoom(
+				socket,
+				message.name || message.player_name
+			);
 			break;
-		}
 
-		case "join_room": {
+		case "join_room":
 			if (clientData) {
 				sendError(socket, "Você já está em uma sala.");
 				return;
@@ -1263,23 +1240,23 @@ function handleMessage(socket, data) {
 				message.name || message.player_name
 			);
 			break;
-		}
 
 		case "quick_room":
-		case "quick_join": {
+		case "quick_join":
 			if (clientData) {
 				sendError(socket, "Você já está em uma sala.");
 				return;
 			}
 
-			quickRoom(socket, message.name || message.player_name);
+			quickRoom(
+				socket,
+				message.name || message.player_name
+			);
 			break;
-		}
 
-		case "start_game": {
+		case "start_game":
 			requestStartGame(socket, clientData);
 			break;
-		}
 
 		case "move": {
 			if (!clientData) return;
@@ -1297,7 +1274,6 @@ function handleMessage(socket, data) {
 				message.y,
 				message.height
 			);
-
 			break;
 		}
 
@@ -1341,26 +1317,22 @@ function handleMessage(socket, data) {
 			break;
 		}
 
-		case "leave_room": {
+		case "leave_room":
 			leaveRoom(socket);
 			break;
-		}
 
-		case "ping": {
+		case "ping":
 			send(socket, {
 				type: "pong",
 				time: Date.now()
 			});
 			break;
-		}
 
-		default: {
+		default:
 			sendError(socket, "Ação desconhecida: " + message.type);
 			break;
-		}
 	}
 }
-
 
 // ==========================================
 // WEBSOCKET
@@ -1390,7 +1362,6 @@ wss.on("connection", socket => {
 		leaveRoom(socket, true);
 	});
 });
-
 
 // ==========================================
 // LOOP PRINCIPAL
@@ -1431,7 +1402,6 @@ setInterval(() => {
 	}
 }, TICK_RATE);
 
-
 // ==========================================
 // INICIALIZAÇÃO
 // ==========================================
@@ -1440,16 +1410,12 @@ server.listen(PORT, "0.0.0.0", () => {
 	console.log("==================================");
 	console.log(" IMITE OU MORRA - ONLINE");
 	console.log("==================================");
-
 	console.log("Porta:", PORT);
 	console.log("Jogadores:", MIN_PLAYERS, "até", MAX_PLAYERS);
 	console.log("Tentativas:", MAX_ATTEMPTS);
 	console.log("Perfeição mínima:", MIN_PERFECTION + "%");
 	console.log("Início automático: DESATIVADO");
 	console.log("Início manual: botão JOGAR");
-	console.log("Mapa: coordenadas 3D convertidas em X/Z");
-	console.log("Altura dos jogadores: sincronizada");
-	console.log("Validação vertical:", PLAYER_VERTICAL_SPEED_LIMIT);
-	console.log("Sincronização:", POSITION_BROADCAST_INTERVAL + "ms");
+	console.log("Sincronização de posições ativa");
 	console.log("WebSocket ativo");
 });
